@@ -198,6 +198,11 @@ describe("resolving conflicts with Claude", () => {
     expect(value("--tools")).toBe("Read,Bash");
     expect(value("--allowedTools")).toBe("Bash(git add:*)");
     expect(value("--max-budget-usd")).toBe("0.40");
+    // Rounded down, never up past what is left; float error doesn't cost a cent.
+    const budgetArg = (usd: number) => { const a = claudeArgs({ command: "claude", cwd: "/x", prompt: "p", tools: [], allowedTools: [], disallowedTools: [], maxBudgetUsd: usd, timeoutMs: 1 }); return a[a.indexOf("--max-budget-usd") + 1]; };
+    expect(budgetArg(0.016)).toBe("0.01");
+    expect(budgetArg(0.29)).toBe("0.29");
+    expect(budgetArg(0.999)).toBe("0.99");
     expect(value("--permission-mode")).toBe("acceptEdits");
   });
 
@@ -268,6 +273,25 @@ describe("resolving conflicts with Claude", () => {
     await Promise.all([a.done, b.done]);
     expect(budgets.get("pr-7")).toBeCloseTo(0.8);
     expect(budgets.get("pr-8")).toBeCloseTo(0.2); // 1.00 a day minus pr-7's 0.80 reservation
+  });
+
+  it("keeps the reservation in the record while Claude runs, and counts one left by a restart", async () => {
+    const origin = makeOrigin();
+    const t = setup({ origin, configEnv: { STUDIO__CLAUDE__BUDGETS__PER_DAY_USD: "0.6" } });
+    // A run that was mid-session when Studio stopped: status running, a reservation, no cost.
+    writeRecord(join(t.runsDir, "..", "pr-3", "cut-off.md"), {
+      data: { repo: REPO, number: 3, head_sha: origin.sha, status: "running", step: "Claude is resolving the conflicts", started: new Date().toISOString(), reserved_usd: 0.4 },
+      body: "",
+    });
+    let duringSession = "";
+    const deps = { ...t.deps, runClaude: async (req: ClaudeCodeRequest) => { duringSession = t.record(); resolveBoth(req); return { ok: true as const, summary: "ok", costUsd: 0.05 }; } };
+    const result = await startResolve(REPO, 7, { sha: origin.sha }, deps);
+    if (result.kind !== "ok") throw new Error("not started");
+    await result.done;
+    expect(duringSession).toContain("reserved_usd: 0.2"); // 0.60 a day minus the cut-off run's 0.40
+    expect(t.record()).toContain("status: pushed");
+    expect(t.record()).toContain("cost_usd: 0.05");
+    expect(t.record()).not.toContain("reserved_usd");
   });
 
   it("counts a session's whole budget when it ends without reporting its cost", async () => {

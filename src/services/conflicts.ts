@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:f
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { redact } from "../config/secrets.ts";
-import { type ClaudeCodeResult, type ClaudeCodeRunner, runClaudeCode } from "../connectors/claude-code.ts";
+import { type ClaudeCodeResult, type ClaudeCodeRunner, floorCents, runClaudeCode } from "../connectors/claude-code.ts";
 import { childEnv, type Git, GitError, gitAuth, gitIn, githubRemoteUrl } from "../connectors/git.ts";
 import type { PullBranch } from "../connectors/github.ts";
 import { readRecord, writeRecord } from "../core/records.ts";
@@ -33,6 +33,8 @@ interface RunData {
   cost_usd?: number;
   /** True when a session ended without reporting its cost, so its whole budget was counted. */
   cost_estimated?: boolean;
+  /** Budget of the Claude session in flight. Cleared when its cost is recorded; left behind if Studio stops mid-session. */
+  reserved_usd?: number;
   started: string;
   finished?: string;
 }
@@ -359,12 +361,14 @@ async function resolveWithClaude(log: RunLog, git: Git, ctx: { repo: string; bra
     // always see each other's reservations and can't both claim the same money.
     const runLeft = perRun - cost;
     const dayLeft = perDay - spentToday(deps.home, log.path) - cost - reservedElsewhere(deps.home, log.path);
-    const budget = Math.min(runLeft, dayLeft);
+    const budget = floorCents(Math.min(runLeft, dayLeft));
     if (budget < MIN_SESSION_BUDGET_USD) {
       const which = runLeft <= dayLeft ? `the per-run limit of $${perRun.toFixed(2)}` : `today's limit of $${perDay.toFixed(2)}`;
       throw new RunError(`Claude budget reached (${which}, claude.budgets in claude.yaml). Nothing was pushed.`);
     }
     reservations.set(log.path, { home: deps.home, usd: budget });
+    // Also in the record, so the reservation still counts if Studio stops before the session reports its cost.
+    log.set({ reserved_usd: budget });
 
     log.step(`Claude is resolving the conflicts${commit ? ` in ${commit}` : ""}`);
     let result: ClaudeCodeResult | undefined;
@@ -386,7 +390,7 @@ async function resolveWithClaude(log: RunLog, git: Git, ctx: { repo: string; bra
       reservations.delete(log.path);
       const known = result?.costUsd;
       cost += known ?? budget;
-      log.set({ cost_usd: Math.round(cost * 10_000) / 10_000, ...(known === undefined ? { cost_estimated: true } : {}) });
+      log.set({ cost_usd: Math.round(cost * 10_000) / 10_000, reserved_usd: undefined, ...(known === undefined ? { cost_estimated: true } : {}) });
       if (known === undefined) log.note(`Claude's session didn't report its cost; counting its full budget of $${budget.toFixed(2)}`);
     }
     if (readGitConfig(ctx.dir) !== ctx.gitConfig) throw new RunError("The checkout's git config changed while Claude worked. Nothing was pushed.");
@@ -418,7 +422,11 @@ function reservedElsewhere(home: string, exclude: string): number {
 /** Below this, a session can't do useful work, so the run stops instead of starting one. */
 const MIN_SESSION_BUDGET_USD = 0.01;
 
-/** What resolve runs other than `exclude` spent on Claude today (local time), from their records. */
+/**
+ * What resolve runs other than `exclude` spent on Claude today (local time), from their records.
+ * A reservation left in a record whose session isn't running here (Studio stopped mid-session) counts in full,
+ * since that session may have spent it.
+ */
 function spentToday(home: string, exclude: string): number {
   const root = join(home, "runs", "resolve-conflicts");
   if (!existsSync(root)) return 0;
@@ -428,7 +436,9 @@ function spentToday(home: string, exclude: string): number {
     const path = join(root, rel);
     if (!rel.endsWith(".md") || path === exclude) continue;
     const data = readRecord<Partial<RunData>>(path)?.data;
-    if (typeof data?.cost_usd === "number" && data.started && new Date(data.started).toDateString() === today) total += data.cost_usd;
+    if (!data?.started || new Date(data.started).toDateString() !== today) continue;
+    if (typeof data.cost_usd === "number") total += data.cost_usd;
+    if (typeof data.reserved_usd === "number" && !reservations.has(path)) total += data.reserved_usd;
   }
   return total;
 }

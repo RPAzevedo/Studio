@@ -32,6 +32,9 @@ interface CliResult {
   total_cost_usd?: number;
 }
 
+/** Rounds down to whole cents, so a budget passed to the CLI never exceeds what is left. The epsilon absorbs float error (0.29 * 100 = 28.999…). */
+export const floorCents = (usd: number) => Math.floor(usd * 100 + 1e-9) / 100;
+
 /**
  * The CLI arguments for one session. Nothing from your own or the repo's Claude Code setup can widen what it may do:
  * --restricted ignores user, project and local settings (their allow rules, hooks, plugins) and keeps file tools in the
@@ -56,7 +59,7 @@ export function claudeArgs(req: ClaudeCodeRequest): string[] {
     req.allowedTools.join(","),
     "--disallowedTools",
     req.disallowedTools.join(","),
-    ...(req.maxBudgetUsd !== undefined ? ["--max-budget-usd", req.maxBudgetUsd.toFixed(2)] : []),
+    ...(req.maxBudgetUsd !== undefined ? ["--max-budget-usd", floorCents(req.maxBudgetUsd).toFixed(2)] : []),
     ...(req.model ? ["--model", req.model] : []),
   ];
 }
