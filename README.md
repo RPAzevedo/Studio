@@ -15,10 +15,13 @@ Studio finds the data home from `--home`, then `STUDIO_HOME`, then `~/.config/st
 
 ## Getting started
 
-Requires Node.js 22.12 or later (24 recommended) and pnpm.
+Node.js and pnpm versions are pinned in `.tool-versions` for [asdf](https://asdf-vm.com).
 
 ```sh
 cd ~/Code/Apps/Studio
+asdf plugin add nodejs   # once per machine
+asdf plugin add pnpm     # once per machine
+asdf install             # installs the versions in .tool-versions
 pnpm install
 ln -s "$PWD/bin/studio" ~/.local/bin/studio     # optional: any folder on your PATH
 
@@ -29,6 +32,8 @@ studio serve                   # http://127.0.0.1:4800
 ```
 
 Without the symlink, run commands as `pnpm studio <command>`.
+
+`bin/studio` puts the asdf shims on `PATH` and sets `ASDF_NODEJS_VERSION` from `.tool-versions`. So cron, which has a minimal `PATH` and runs from your home folder, uses the same Node as your shell. To upgrade Node, change `.tool-versions` and run `asdf install`.
 
 ## Commands
 
