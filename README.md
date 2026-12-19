@@ -61,7 +61,7 @@ On the Repos page, a PR with conflicts has a **Resolve with Claude** button. It:
 
 1. Checks on GitHub that the PR is open, not from a fork, and still at the commit the page showed.
 2. Fetches the branch into `<data home>/.cache/checkouts/<owner>__<name>/pr-<n>` and rebases it onto the PR's base.
-3. Each time the rebase stops on a conflicting commit, runs the Claude Code CLI headless (`claude -p`) there to resolve it. Studio then continues the rebase itself. Claude may read and edit files outside `.git/` and run `git status`, `diff`, `log`, `show`, `add` and `rm`, but nothing else: no rebase, commit, push or config. It ignores the PR branch's own `.claude/settings.json`, and the run fails if `.git/config` changes.
+3. Each time the rebase stops on a conflicting commit, runs the Claude Code CLI headless (`claude -p`) there to resolve it. Studio then continues the rebase itself. Studio puts the conflicting commit and both sides' diffs in the prompt. Claude may read and edit files outside `.git/` and run `git status`, `add` and `rm`, but nothing else: no diff, log or show (they can write to any path), rebase, commit, push or config. It ignores the PR branch's own `.claude/settings.json`, and the run fails if `.git/config` changes.
 4. Checks the rebase finished, nothing is left uncommitted and no conflict markers remain, then runs the optional `verify_command`.
 5. Force-pushes the rebased branch with `--force-with-lease` on the commit the page showed, so commits pushed in the meantime are never overwritten.
 

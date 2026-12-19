@@ -143,7 +143,14 @@ describe("resolving conflicts with Claude", () => {
     expect(req.model).toBe("claude-sonnet-5-5");
     expect(req.command).toBe("claude");
     expect(req.allowedTools).toContain("Bash(git add:*)");
-    expect(req.allowedTools.some((t) => /^Bash\(git (rebase|commit|push|config)|^Bash\(git:/.test(t))).toBe(false);
+    expect(req.allowedTools.filter((t) => t.startsWith("Bash("))).toEqual(["Bash(git status:*)", "Bash(git add:*)", "Bash(git rm:*)"]);
+    expect(req.disallowedTools).toEqual(expect.arrayContaining(["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]));
+    // Studio supplies the context Claude can no longer fetch with diff/log/show.
+    expect(req.prompt).toContain("~~~~~~~~\na.txt\n~~~~~~~~");
+    expect(req.prompt).toMatch(/[0-9a-f]+ feature change/);
+    expect(req.prompt).toContain("+feature");
+    expect(req.prompt).toContain("main change");
+    expect(req.prompt).toContain("+main");
     expect(req.disallowedTools).toEqual(expect.arrayContaining(["Bash(git push:*)", "Bash(git config:*)", "Bash(git -c:*)", "Write(./.git/**)"]));
     // Pushes from inside the checkout go nowhere; Studio pushes to the URL itself.
     expect(git(req.cwd, "remote", "get-url", "--push", "origin")).toBe("studio-pushes-itself");
