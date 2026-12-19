@@ -31,4 +31,9 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
+if [ ! -x "$ROOT/node_modules/.bin/tsx" ]; then
+  echo "studio: dependencies not installed. Run 'pnpm install' in $ROOT." >&2
+  exit 1
+fi
+
 exec "$ROOT/node_modules/.bin/tsx" --tsconfig "$ROOT/tsconfig.json" "$ROOT/src/cli/main.ts" "$@"

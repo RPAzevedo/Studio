@@ -5,7 +5,7 @@ import { runDoctor } from "../src/cli/doctor.ts";
 import { initHome } from "../src/cli/init.ts";
 import { loadConfig } from "../src/config/load.ts";
 import { createApp } from "../src/server/app.tsx";
-import { newHome, tmp } from "./helpers.ts";
+import { newHome, tmp, watch } from "./helpers.ts";
 
 describe("init", () => {
   it("creates a complete data home", () => {
@@ -15,7 +15,8 @@ describe("init", () => {
     }
     expect(existsSync(join(home, "env.template"))).toBe(false);
     expect(statSync(join(home, ".env")).mode & 0o777).toBe(0o600);
-    expect(loadConfig(home, {})["pr-review"].repos.map((r) => r.repo)).toEqual(["RPAzevedo/Ontos", "RPAzevedo/Gammy"]);
+    expect(loadConfig(home, {})["pr-review"].repos).toEqual([]);
+    expect(readFileSync(join(home, ".env"), "utf8")).not.toMatch(/RPAzevedo/);
   });
 
   it("refuses a non-empty folder unless forced, and never overwrites", () => {
@@ -40,6 +41,7 @@ describe("doctor", () => {
 
   it("checks each watched repo through the GitHub API", async () => {
     const home = newHome();
+    watch(home, ["RPAzevedo/Ontos", "RPAzevedo/Gammy"]);
     writeFileSync(join(home, ".env"), "ANTHROPIC_API_KEY=sk-ant-test\nGITHUB_TOKEN=ghp_test\n", { mode: 0o600 });
     const fakeFetch = (async (url: string | URL) => {
       const u = String(url);
@@ -81,6 +83,7 @@ describe("doctor", () => {
 describe("web app", () => {
   const app = () => {
     const home = newHome();
+    watch(home, ["RPAzevedo/Ontos", "RPAzevedo/Gammy"]);
     return createApp({ config: loadConfig(home, {}), home, secrets: {} });
   };
 

@@ -9,7 +9,7 @@ import { childEnv } from "../src/connectors/git.ts";
 import { writeRecord } from "../src/core/records.ts";
 import { createApp } from "../src/server/app.tsx";
 import { type ResolveDeps, startResolve } from "../src/services/conflicts.ts";
-import { LOCAL, newHome, tmp } from "./helpers.ts";
+import { LOCAL, newHome, tmp, watch } from "./helpers.ts";
 
 const TOKEN = "ghp_supersecrettoken123";
 const REPO = "RPAzevedo/Ontos";
@@ -85,6 +85,7 @@ interface SetupOptions {
 
 function setup(opts: SetupOptions) {
   const home = newHome();
+  watch(home, [REPO]);
   writeFileSync(join(home, ".env"), `GITHUB_TOKEN=${TOKEN}\n`, { mode: 0o600 });
   const claudeCalls: ClaudeCodeRequest[] = [];
   const fetchCalls: string[] = [];
