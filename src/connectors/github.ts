@@ -57,6 +57,19 @@ export interface OpenPullList {
   defaultMergeMethod: MergeMethod;
 }
 
+/** A merged or closed PR, for the Repos page's "Merged & closed" tab. */
+export interface ClosedPullSummary {
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+  base: string;
+  labels: string[];
+  state: "merged" | "closed";
+  /** When it was merged, or closed without merging. */
+  closedAt: string;
+}
+
 export interface GitHubClient {
   /** Where the token came from, for doctor. */
   tokenSource: string;
@@ -64,6 +77,12 @@ export interface GitHubClient {
   hasFile(repo: string, path: string): Promise<boolean>;
   /** Open PRs, most recently updated first, with CI status. Returns at most PULLS_PAGE_SIZE. */
   listOpenPulls(repo: string): Promise<OpenPullList>;
+  /**
+   * The CLOSED_PULLS_SHOWN most recently merged or closed PRs, newest first. GitHub can't order PRs by close
+   * time, so this sorts the CLOSED_PULLS_CANDIDATES most recently updated ones. Closing a PR updates it, so a
+   * recent closure is only missed if that many closed PRs were updated after it.
+   */
+  listClosedPulls(repo: string): Promise<ClosedPullSummary[]>;
   /** Merges only if the head is still `sha`, so commits pushed after the page loaded are never merged unseen. */
   mergePull(repo: string, number: number, opts: { method: MergeMethod; sha: string }): Promise<void>;
   closePull(repo: string, number: number): Promise<void>;
@@ -71,6 +90,9 @@ export interface GitHubClient {
 }
 
 export const PULLS_PAGE_SIZE = 100;
+export const CLOSED_PULLS_SHOWN = 20;
+/** GitHub's maximum page size. */
+export const CLOSED_PULLS_CANDIDATES = 100;
 
 /**
  * The GraphQL endpoint for a REST API URL.
@@ -94,6 +116,30 @@ const OPEN_PULLS_QUERY = `query($owner: String!, $name: String!, $first: Int!) {
     }
   }
 }`;
+
+const CLOSED_PULLS_QUERY = `query($owner: String!, $name: String!, $first: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: [MERGED, CLOSED], first: $first, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes {
+        number title url baseRefName state mergedAt closedAt
+        author { login }
+        labels(first: 20) { nodes { name } }
+      }
+    }
+  }
+}`;
+
+interface RawClosedPull {
+  number: number;
+  title: string;
+  url: string;
+  baseRefName: string;
+  state: "MERGED" | "CLOSED" | "OPEN";
+  mergedAt: string | null;
+  closedAt: string | null;
+  author: { login: string } | null;
+  labels: { nodes: { name: string }[] } | null;
+}
 
 /** The fields Studio reads from OPEN_PULLS_QUERY. */
 interface RawRepo {
@@ -253,6 +299,26 @@ export async function connectGitHub(gh: GitHubConnectorConfig, secrets: Secrets,
           crossRepo: p.isCrossRepository ?? false,
         })),
       };
+    },
+    async listClosedPulls(repo) {
+      const [owner, name] = repo.split("/");
+      const { data, errors } = await graphql<{ repository: { pullRequests: { nodes: (RawClosedPull | null)[] } } | null }>(CLOSED_PULLS_QUERY, { owner, name, first: CLOSED_PULLS_CANDIDATES });
+      const r = data.repository;
+      if (!r) throw new GitHubError(graphqlFailure(errors.find((e) => e.path?.[0] === "repository") ?? errors[0], token));
+      return r.pullRequests.nodes
+        .filter((p): p is RawClosedPull => p !== null)
+        .map((p) => ({
+          number: p.number,
+          title: p.title,
+          url: p.url,
+          author: p.author?.login ?? "unknown",
+          base: p.baseRefName,
+          labels: (p.labels?.nodes ?? []).map((l) => l.name),
+          state: p.state === "MERGED" ? ("merged" as const) : ("closed" as const),
+          closedAt: p.mergedAt ?? p.closedAt ?? "",
+        }))
+        .sort((a, b) => b.closedAt.localeCompare(a.closedAt))
+        .slice(0, CLOSED_PULLS_SHOWN);
     },
     async mergePull(repo, number, { method, sha }) {
       await writePull(`/repos/${repo}/pulls/${number}/merge`, "PUT", { merge_method: method, sha }, "merge");

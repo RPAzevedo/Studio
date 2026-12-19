@@ -1,6 +1,6 @@
 import type { Config } from "../config/schema.ts";
 import type { Secrets } from "../config/secrets.ts";
-import { connectGitHub, type GitHubClient, type GitHubDeps, MERGE_METHODS, type MergeMethod, type OpenPullList, PULLS_PAGE_SIZE } from "../connectors/github.ts";
+import { type ClosedPullSummary, connectGitHub, type GitHubClient, type GitHubDeps, MERGE_METHODS, type MergeMethod, type OpenPullList, PULLS_PAGE_SIZE } from "../connectors/github.ts";
 
 export interface RepoOverview {
   repo: string;
@@ -22,6 +22,8 @@ export function repoOverviews(config: Config): RepoOverview[] {
 export type Failure = { kind: "unavailable"; reason: string } | { kind: "error"; reason: string } | { kind: "not-watched" };
 
 export type OpenPulls = ({ kind: "ok"; truncated: boolean } & OpenPullList) | Failure;
+
+export type ClosedPulls = { kind: "ok"; pulls: ClosedPullSummary[] } | Failure;
 
 export type PullAction = { kind: "ok" } | { kind: "invalid"; reason: string } | Failure;
 
@@ -50,6 +52,11 @@ export async function openPullsFor(repo: string, deps: RepoDeps): Promise<OpenPu
     const list = await github.listOpenPulls(repo);
     return { kind: "ok" as const, ...list, truncated: list.pulls.length >= PULLS_PAGE_SIZE };
   });
+}
+
+/** Fetches the most recently merged or closed PRs of a watched repo live from GitHub. Never throws. */
+export async function closedPullsFor(repo: string, deps: RepoDeps): Promise<ClosedPulls> {
+  return withGitHub(repo, deps, "Merged and closed PRs can't be shown.", async (github) => ({ kind: "ok" as const, pulls: await github.listClosedPulls(repo) }));
 }
 
 const isMergeMethod = (m: string): m is MergeMethod => (MERGE_METHODS as readonly string[]).includes(m);

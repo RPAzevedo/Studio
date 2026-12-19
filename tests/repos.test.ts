@@ -1,9 +1,10 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/load.ts";
 import { loadSecrets } from "../src/config/secrets.ts";
 import { type GitHubDeps, graphqlUrl } from "../src/connectors/github.ts";
+import { writeRecord } from "../src/core/records.ts";
 import { createApp } from "../src/server/app.tsx";
 import { pullMessageId } from "../src/views/pages.tsx";
 import { fakeGh, LOCAL, newHome, watch } from "./helpers.ts";
@@ -82,7 +83,7 @@ function setup(opts: SetupOptions = {}) {
   const pulls = async (repo = "RPAzevedo/Ontos") => app.request(`/repos/${repo}/pulls`, { headers: LOCAL });
   const act = async (action: "merge" | "close", fields: Record<string, string> = {}, path = "RPAzevedo/Ontos/pulls/7", headers: Record<string, string> = POST) =>
     app.request(`/repos/${path}/${action}`, { method: "POST", headers, body: new URLSearchParams(fields).toString() });
-  return { app, calls, pulls, act };
+  return { app, home, calls, pulls, act };
 }
 
 describe("repos page", () => {
@@ -332,5 +333,108 @@ describe("merging and closing PRs", () => {
     const { calls, act } = setup({ dotenv: "" });
     expect(await (await act("close")).text()).toContain("Can&#39;t close. Add GITHUB_TOKEN to .env");
     expect(calls).toEqual([]);
+  });
+});
+
+/** A merged or closed PR node as the closed-PRs query returns it. */
+const closedPull = (n: number, state: "MERGED" | "CLOSED", at: string) => ({
+  number: n,
+  title: `Closed <i>${n}</i>`,
+  url: `https://github.com/RPAzevedo/Ontos/pull/${n}`,
+  baseRefName: "main",
+  state,
+  mergedAt: state === "MERGED" ? at : null,
+  closedAt: at,
+  author: { login: "hubot" },
+  labels: { nodes: [] },
+});
+
+/** Answers the closed-PRs query with `closed` and the open-PRs query with `open`. */
+const byQuery = (open: unknown[], closed: unknown[]) => (call: Call) =>
+  String(call.body?.query).includes("MERGED") ? Response.json({ data: { repository: { pullRequests: { nodes: closed } } } }) : repoResponse(open);
+
+/** Writes a resolve-run record for PR `n` of RPAzevedo/Ontos. */
+function writeRun(home: string, n: number, stamp: string, data: Record<string, unknown>, body = "") {
+  const dir = join(home, "runs", "resolve-conflicts", "RPAzevedo__Ontos", `pr-${n}`);
+  mkdirSync(dir, { recursive: true });
+  const started = stamp.replace(/T(\d\d)-(\d\d)-(\d\d)-(\d+)Z$/, "T$1:$2:$3.$4Z");
+  writeRecord(join(dir, `${stamp}.md`), { data: { repo: "RPAzevedo/Ontos", number: n, head_sha: SHA, step: "Pushing", started, ...data }, body });
+}
+
+describe("PR tabs and folded resolve runs", () => {
+  it("shows Open and Merged & closed tabs that reload the repo's section", async () => {
+    const { pulls } = setup();
+    const html = await (await pulls()).text();
+    expect(html).toContain('role="tablist"');
+    expect(html).toMatch(/aria-selected="true"[^>]*hx-get="\/repos\/RPAzevedo\/Ontos\/pulls"/);
+    expect(html).toContain('hx-get="/repos/RPAzevedo/Ontos/pulls?state=closed"');
+    expect(html).toContain('hx-target="closest [data-pulls]"');
+  });
+
+  it("lists the most recently closed PRs, newest first, without actions", async () => {
+    const { app, calls } = setup({
+      respond: byQuery([], [closedPull(4, "CLOSED", "2026-12-10T00:00:00Z"), closedPull(9, "MERGED", "2026-12-19T00:00:00Z"), null]),
+    });
+    const res = await app.request("/repos/RPAzevedo/Ontos/pulls?state=closed", { headers: LOCAL });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toMatch(/aria-selected="true"[^>]*hx-get="\/repos\/RPAzevedo\/Ontos\/pulls\?state=closed"/);
+    expect(html).toContain("Closed &lt;i&gt;9&lt;/i&gt;");
+    expect(html.indexOf(">9<")).toBeLessThan(html.indexOf(">4<"));
+    expect(html).toContain('class="badge pull-merged">merged<');
+    expect(html).toContain('class="badge pull-closed">closed<');
+    expect(html).toContain("2026-12-19");
+    expect(html).not.toContain("hx-post");
+    expect(calls).toHaveLength(1);
+    expect(String(calls[0]?.body?.query)).toContain("states: [MERGED, CLOSED]");
+    expect(calls[0]?.body?.variables).toEqual({ owner: "RPAzevedo", name: "Ontos", first: 100 });
+  });
+
+  it("keeps the 20 most recently closed, even when older closed PRs were updated more recently", async () => {
+    // GitHub answers in updated order: an old closure (#1, commented on today) first, then 25 recent ones.
+    const recent = Array.from({ length: 25 }, (_, i) => closedPull(100 + i, "MERGED", `2026-12-${String(i + 1).padStart(2, "0")}T00:00:00Z`));
+    const { app } = setup({ respond: byQuery([], [closedPull(1, "CLOSED", "2025-01-01T00:00:00Z"), ...recent]) });
+    const html = await (await app.request("/repos/RPAzevedo/Ontos/pulls?state=closed", { headers: LOCAL })).text();
+    const shown = [...html.matchAll(/<tr><td>(\d+)<\/td>/g)].map((m) => Number(m[1]));
+    expect(shown).toEqual(Array.from({ length: 20 }, (_, i) => 124 - i));
+  });
+
+  it("keeps the tabs when the closed list is empty or fails", async () => {
+    const empty = setup({ respond: byQuery([], []) });
+    const emptyHtml = await (await empty.app.request("/repos/RPAzevedo/Ontos/pulls?state=closed", { headers: LOCAL })).text();
+    expect(emptyHtml).toContain("No merged or closed PRs");
+    expect(emptyHtml).toContain('role="tablist"');
+    const failing = setup({ respond: () => new Response("nope", { status: 502 }) });
+    const failHtml = await (await failing.app.request("/repos/RPAzevedo/Ontos/pulls?state=closed", { headers: LOCAL })).text();
+    expect(failHtml).toContain("Could not load PRs: GitHub returned HTTP 502");
+    expect(failHtml).toContain('role="tablist"');
+    expect((await failing.app.request("/repos/someone/else/pulls?state=closed", { headers: LOCAL })).status).toBe(404);
+  });
+
+  it("folds each PR's resolve runs under its row, newest first, each unfolding into its record", async () => {
+    const { pulls, home } = setup({ respond: () => repoResponse([pull(7), pull(3)]) });
+    writeRun(home, 7, "2026-12-01T10-00-00-000Z", { status: "failed", error: "Claude Code failed: boom. Nothing was pushed.", cost_usd: 0.05 });
+    writeRun(home, 7, "2026-12-02T10-00-00-000Z", { status: "pushed", new_sha: "b".repeat(40), cost_usd: 0.12 },
+      "# Resolve conflicts: RPAzevedo/Ontos#7\n\n## Log\n\n- 2026-12-02T10:00:00.000Z Checking the PR\n\n## Claude's summary: abc1234 feature\n\nKept <b>both</b>");
+    const html = await (await pulls()).text();
+    const rows = html.split("<tr");
+    const fold = rows.find((r) => r.includes("pull-runs")) ?? "";
+    expect(rows.filter((r) => r.includes("pull-runs"))).toHaveLength(1); // PR 3 has no runs
+    expect(fold).toContain("Resolve runs (2) · latest");
+    expect(fold).toContain("run-pushed");
+    expect(fold.indexOf("Pushed bbbbbbb")).toBeLessThan(fold.indexOf("Claude Code failed: boom"));
+    expect(fold).toContain('href="/runs/RPAzevedo/Ontos/7/2026-12-02T10-00-00-000Z"');
+    expect(fold).toContain("Checking the PR");
+    expect(fold).toContain("Kept &lt;b&gt;both&lt;/b&gt;");
+    // The fold row comes right after PR 7's row.
+    expect(rows.findIndex((r) => r.includes("pull-runs"))).toBe(rows.findIndex((r) => r.includes("/pull/7\"")) + 1);
+  });
+
+  it("folds runs under merged and closed PRs too", async () => {
+    const { app, home } = setup({ respond: byQuery([], [closedPull(9, "MERGED", "2026-12-19T00:00:00Z")]) });
+    writeRun(home, 9, "2026-12-18T10-00-00-000Z", { status: "pushed", new_sha: "c".repeat(40), cost_usd: 0.2 });
+    const html = await (await app.request("/repos/RPAzevedo/Ontos/pulls?state=closed", { headers: LOCAL })).text();
+    expect(html).toContain("Resolve runs (1)");
+    expect(html).toContain("Pushed ccccccc");
   });
 });

@@ -6,12 +6,13 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { promisify } from "node:util";
 import { redact } from "../config/secrets.ts";
 import { type ClaudeCodeResult, type ClaudeCodeRunner, floorCents, runClaudeCode } from "../connectors/claude-code.ts";
 import { childEnv, type Git, GitError, gitAuth, gitIn, githubRemoteUrl } from "../connectors/git.ts";
 import type { PullBranch } from "../connectors/github.ts";
+import { z } from "zod";
 import { readRecord, writeRecord } from "../core/records.ts";
 import { type Failure, isWatched, type RepoDeps, withGitHub } from "./repos.ts";
 
@@ -19,8 +20,15 @@ const execFileAsync = promisify(execFile);
 
 export type RunStatus = "running" | "pushed" | "failed" | "interrupted";
 
+/**
+ * Version of the record body. 2: text inside sections has its "## " lines escaped (see escapeHeadings).
+ * Records without it were written before, unescaped, and are read with legacyMarks.
+ */
+const RECORD_FORMAT = 2;
+
 /** Frontmatter of a run record. */
 interface RunData {
+  format?: number;
   repo: string;
   number: number;
   head_sha: string;
@@ -39,8 +47,29 @@ interface RunData {
   finished?: string;
 }
 
+/** What a record must hold to be shown. Anything else (wrong types, unknown status) is skipped, not rendered. */
+const RunDataSchema = z.object({
+  format: z.number().int().optional(),
+  repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
+  number: z.number().int().positive(),
+  head_sha: z.string(),
+  branch: z.string().optional(),
+  base: z.string().optional(),
+  status: z.enum(["running", "pushed", "failed"]),
+  step: z.string(),
+  error: z.string().optional(),
+  new_sha: z.string().optional(),
+  cost_usd: z.number().nonnegative().optional(),
+  cost_estimated: z.boolean().optional(),
+  reserved_usd: z.number().nonnegative().optional(),
+  started: z.string(),
+  finished: z.string().optional(),
+}) satisfies z.ZodType<RunData>;
+
 /** A run as the UI shows it. */
 export interface ResolveRun {
+  /** `<owner>__<name>/pr-<n>/<timestamp>`: the record's path under runs/resolve-conflicts/, without .md. */
+  id: string;
   status: RunStatus;
   step: string;
   base?: string;
@@ -87,11 +116,15 @@ export const CLAUDE_ALLOWED_TOOLS = [
 ];
 export const CLAUDE_DISALLOWED_TOOLS = ["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git push:*)", "Bash(git rebase:*)", "Bash(git commit:*)", "Bash(git config:*)", "Bash(git -c:*)", "Edit(./.git/**)", "Write(./.git/**)"];
 
-/** Running jobs, by run folder. A record still "running" with no job here was cut off by a restart. */
-const active = new Map<string, Promise<void>>();
+/**
+ * Running jobs, by run folder, with the record each one writes. A record still "running" that isn't
+ * the record of a job here was cut off by a restart, even if a newer run for the same PR is going.
+ */
+const active = new Map<string, { path: string; done: Promise<void> }>();
 
 const repoFolder = (repo: string) => repo.replace("/", "__");
-const runFolder = (home: string, repo: string, n: number) => join(home, "runs", "resolve-conflicts", repoFolder(repo), `pr-${n}`);
+const runsRoot = (home: string) => join(home, "runs", "resolve-conflicts");
+const runFolder = (home: string, repo: string, n: number) => join(runsRoot(home), repoFolder(repo), `pr-${n}`);
 /** .cache/ is gitignored in the data home. One checkout per PR, reused between runs. */
 const checkoutFolder = (home: string, repo: string, n: number) => join(home, ".cache", "checkouts", repoFolder(repo), `pr-${n}`);
 
@@ -101,11 +134,11 @@ export async function startResolve(repo: string, number: number, opts: { sha: st
   if (!SHA_RE.test(opts.sha)) return { kind: "invalid", reason: "Missing or malformed head commit SHA" };
   const folder = runFolder(deps.home, repo, number);
   const running = active.get(folder);
-  if (running) return { kind: "ok", run: latestRun(folder)!, done: running };
+  if (running) return { kind: "ok", run: latestRun(folder)!, done: running.done };
 
   const log = new RunLog(join(folder, `${new Date().toISOString().replace(/[:.]/g, "-")}.md`), { repo, number, head_sha: opts.sha }, deps);
   const done = job(log, repo, number, opts.sha, deps).finally(() => active.delete(folder));
-  active.set(folder, done);
+  active.set(folder, { path: log.path, done });
   return { kind: "ok", run: log.view(), done };
 }
 
@@ -115,18 +148,207 @@ export function resolveStatus(repo: string, number: number, deps: ResolveDeps): 
   return { kind: "ok", run: latestRun(runFolder(deps.home, repo, number)) };
 }
 
+/** The newest readable record in a PR's run folder. A broken newer file doesn't hide older runs. */
 function latestRun(folder: string): ResolveRun | undefined {
   if (!existsSync(folder)) return undefined;
-  const latest = readdirSync(folder).filter((f) => f.endsWith(".md")).sort().at(-1);
-  if (!latest) return undefined;
-  const path = join(folder, latest);
-  const data = readRecord<RunData>(path)?.data;
-  if (!data) return undefined;
-  const view = toView(data, path);
-  return view.status === "running" && !active.has(folder) ? { ...view, status: "interrupted" } : view;
+  const files = readdirSync(folder).filter((f) => f.endsWith(".md")).sort().reverse();
+  for (const file of files) {
+    const path = join(folder, file);
+    const data = readRunRecord(path)?.data;
+    if (data) return withLiveStatus(toView(data, path));
+  }
+  return undefined;
 }
 
+/** A run as the Runs page lists it. */
+export interface RunSummary extends ResolveRun {
+  repo: string;
+  number: number;
+  branch?: string;
+  headSha: string;
+  costEstimated: boolean;
+  started: string;
+  finished?: string;
+}
+
+/** A run with its record's body, split into the sections RunLog writes. */
+export interface RunDetail extends RunSummary {
+  log: { time: string; text: string }[];
+  sections: { title: string; text: string }[];
+}
+
+/** Every resolve run on disk, newest first. Unreadable records are skipped. */
+export function listRuns(home: string): RunSummary[] {
+  return listRecords(home)
+    .map(({ path, data }) => summarize(data, path))
+    .sort((a, b) => b.started.localeCompare(a.started) || b.id.localeCompare(a.id));
+}
+
+/**
+ * One run, by id. The id is matched against the records on disk, never joined into a path,
+ * so a crafted id can't reach a file outside runs/resolve-conflicts/.
+ */
+export function readRun(home: string, id: string): RunDetail | undefined {
+  const found = listRecords(home).find((r) => runId(r.path) === id);
+  if (!found) return undefined;
+  return { ...summarize(found.data, found.path), ...parseBody(found.body, found.data.format) };
+}
+
+/** What resolve runs spent on Claude today, and the daily limit. */
+export function spendToday(home: string, config: ResolveDeps["config"]): { spentUsd: number; limitUsd: number; estimated: boolean } {
+  const { usd, estimated } = daySpend(home);
+  return { spentUsd: usd, limitUsd: config.claude.budgets.per_day_usd, estimated };
+}
+
+/** Each PR's runs, newest first, with their records. PRs without runs are left out. */
+export function runsForPulls(home: string, repo: string, numbers: number[]): Map<number, RunDetail[]> {
+  const out = new Map<number, RunDetail[]>();
+  for (const n of numbers) {
+    const folder = runFolder(home, repo, n);
+    if (!existsSync(folder)) continue;
+    const runs = readdirSync(folder)
+      .filter((f) => f.endsWith(".md"))
+      .flatMap((f) => {
+        const path = join(folder, f);
+        const record = readRunRecord(path);
+        return record ? [{ ...summarize(record.data, path), ...parseBody(record.body, record.data.format) }] : [];
+      })
+      .sort((a, b) => b.started.localeCompare(a.started) || b.id.localeCompare(a.id));
+    if (runs.length) out.set(n, runs);
+  }
+  return out;
+}
+
+function listRecords(home: string): { path: string; data: RunData; body: string }[] {
+  const root = runsRoot(home);
+  if (!existsSync(root)) return [];
+  const out: { path: string; data: RunData; body: string }[] = [];
+  for (const rel of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+    // Only <repo>/pr-<n>/<file>.md: skips the temp files writeRecord renames into place.
+    if (!/^[^/\\]+[/\\]pr-\d+[/\\][^/\\]+\.md$/.test(rel)) continue;
+    const path = join(root, rel);
+    const record = readRunRecord(path);
+    if (record) out.push({ path, ...record });
+  }
+  return out;
+}
+
+function summarize(d: RunData, path: string): RunSummary {
+  const run = withLiveStatus({
+    ...toView(d, path),
+    repo: d.repo,
+    number: d.number,
+    branch: d.branch,
+    headSha: d.head_sha,
+    costEstimated: d.cost_estimated === true,
+    started: d.started,
+    finished: d.finished,
+  });
+  // Studio stopped during a Claude session: its budget was reserved and may have been spent. The budget
+  // check counts it in full, so the page does too, marked as an estimate.
+  if (run.status === "interrupted" && d.reserved_usd !== undefined) {
+    return { ...run, costUsd: (d.cost_usd ?? 0) + d.reserved_usd, costEstimated: true };
+  }
+  return run;
+}
+
+/**
+ * Inside a section, every line starting with "## " (and any already escaped one) gets one more leading
+ * backslash, so only the headings RunLog writes start a section. Markdown shows "\## Log" as plain "## Log" text.
+ */
+const escapeHeadings = (text: string) => text.replace(/^(\\*## )/gm, "\\$1");
+const unescapeHeadings = (text: string) => text.replace(/^\\(\\*## )/gm, "$1");
+
+const SECTION_HEADING = /^## (Log|Claude's summary(?:: .*)?|verify_command output)$/gm;
+
+interface Mark {
+  index: number;
+  length: number;
+  title: string;
+}
+
+const sectionMarks = (body: string): Mark[] => [...body.matchAll(SECTION_HEADING)].map((m) => ({ index: m.index ?? 0, length: m[0].length, title: m[1] ?? "" }));
+
+/**
+ * Section starts in a record written before RECORD_FORMAT 2, whose section text wasn't escaped, so a line in
+ * Claude's summary may look like a heading. Only the headings the run is known to have written count: the log
+ * (Studio's own text, first) names each commit Claude resolved, each summary heading repeats it in that order,
+ * and verify_command output, if the log shows it ran, is the last section.
+ */
+function legacyMarks(body: string): Mark[] {
+  const all = sectionMarks(body);
+  const logMark = all.find((m) => m.title === "Log");
+  if (!logMark) return [];
+  const after = all.filter((m) => m.index > logMark.index);
+  const logText = body.slice(logMark.index + logMark.length, after[0]?.index ?? body.length);
+  const summaries = [...logText.matchAll(/^- \S+ Claude is resolving the conflicts(?: in (.*))?$/gm)].map((m) => (m[1] ? `Claude's summary: ${m[1]}` : "Claude's summary"));
+  const marks = [logMark];
+  let next = 0;
+  for (const title of summaries) {
+    const k = after.findIndex((m, i) => i >= next && m.title === title);
+    if (k === -1) continue; // that session failed, so it wrote no summary
+    marks.push(after[k]!);
+    next = k + 1;
+  }
+  if (/^- \S+ Running /m.test(logText)) {
+    const verify = after.slice(next).filter((m) => m.title === "verify_command output").at(-1);
+    if (verify) marks.push(verify);
+  }
+  return marks;
+}
+
+/**
+ * Splits a record body on the headings RunLog.save writes. From format 2 on, text inside a section never
+ * starts a line with "## " (see escapeHeadings), so Claude's summary can't end its section early or pose as another.
+ */
+function parseBody(body: string, format?: number): Pick<RunDetail, "log" | "sections"> {
+  const escaped = (format ?? 1) >= RECORD_FORMAT;
+  const marks = escaped ? sectionMarks(body) : legacyMarks(body);
+  const log: RunDetail["log"] = [];
+  const sections: RunDetail["sections"] = [];
+  marks.forEach((m, i) => {
+    const raw = body.slice(m.index + m.length, marks[i + 1]?.index ?? body.length).trim();
+    const text = escaped ? unescapeHeadings(raw) : raw;
+    // verify_command output is written inside a ``` fence; the page shows it preformatted anyway.
+    if (m.title !== "Log") return sections.push({ title: m.title, text: text.replace(/^```\n([\s\S]*)\n```$/, "$1") });
+    for (const line of text.split("\n")) {
+      const entry = /^- (\d{4}-\d\d-\d\dT\S+) (.*)$/.exec(line);
+      const last = log.at(-1);
+      if (entry) log.push({ time: entry[1] ?? "", text: entry[2] ?? "" });
+      else if (last) last.text += `\n${line}`; // a multi-line message, such as a git error
+    }
+  });
+  return { log, sections };
+}
+
+/**
+ * A run record, or undefined when it is missing, unreadable, has invalid YAML or isn't a run's frontmatter.
+ * One broken file must not break the Runs page, a PR's status or the budget check.
+ */
+function readRunRecord(path: string): { data: RunData; body: string } | undefined {
+  const record = readRawRecord(path);
+  const parsed = RunDataSchema.safeParse(record?.data);
+  return record && parsed.success ? { data: parsed.data, body: record.body } : undefined;
+}
+
+/** A record's frontmatter and body without checking them, or undefined when it can't be read or parsed. */
+function readRawRecord(path: string): { data: unknown; body: string } | undefined {
+  try {
+    return readRecord<unknown>(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A record still "running" with no job in this process was cut off by a restart. */
+const withLiveStatus = <T extends ResolveRun>(view: T): T =>
+  view.status === "running" && active.get(dirname(view.recordPath))?.path !== view.recordPath ? { ...view, status: "interrupted" } : view;
+
+/** The record's id: its path under runs/resolve-conflicts/ (`<owner>__<name>/pr-<n>/<timestamp>`), without .md. */
+const runId = (recordPath: string) => recordPath.split(sep).slice(-3).join("/").replace(/\.md$/, "");
+
 const toView = (d: RunData, recordPath: string): ResolveRun => ({
+  id: runId(recordPath),
   status: d.status,
   step: d.step,
   base: d.base,
@@ -153,7 +375,7 @@ class RunLog {
   ) {
     const auth = gitAuth(deps.config.connectors.github, deps.secrets);
     this.token = auth.kind === "token" ? { git: auth.token } : {};
-    this.data = { ...init, status: "running", step: "Checking the PR", started: new Date().toISOString() };
+    this.data = { format: RECORD_FORMAT, ...init, status: "running", step: "Checking the PR", started: new Date().toISOString() };
     this.step(this.data.step);
   }
 
@@ -194,7 +416,7 @@ class RunLog {
 
   private save() {
     const { repo, number } = this.data;
-    const body = [`# Resolve conflicts: ${repo}#${number}`, "## Log", this.lines.join("\n"), ...this.sections.flatMap((s) => [`## ${s.title}`, s.text])].join("\n\n");
+    const body = [`# Resolve conflicts: ${repo}#${number}`, "## Log", escapeHeadings(this.lines.join("\n")), ...this.sections.flatMap((s) => [`## ${s.title}`, escapeHeadings(s.text)])].join("\n\n");
     const data = Object.fromEntries(Object.entries(this.data).filter(([, v]) => v !== undefined)) as RunData;
     writeRecord(this.path, { data, body });
   }
@@ -427,20 +649,36 @@ const MIN_SESSION_BUDGET_USD = 0.01;
  * A reservation left in a record whose session isn't running here (Studio stopped mid-session) counts in full,
  * since that session may have spent it.
  */
-function spentToday(home: string, exclude: string): number {
-  const root = join(home, "runs", "resolve-conflicts");
-  if (!existsSync(root)) return 0;
+function spentToday(home: string, exclude?: string): number {
+  return daySpend(home, exclude).usd;
+}
+
+/**
+ * Today's spend, and whether any of it is an upper bound rather than a reported cost (a leftover reservation,
+ * or a session that didn't report its cost). Reads records leniently: a record the Runs page skips for a bad
+ * field still counts here, so a damaged file can't free up budget.
+ */
+function daySpend(home: string, exclude?: string): { usd: number; estimated: boolean } {
+  const root = runsRoot(home);
+  if (!existsSync(root)) return { usd: 0, estimated: false };
   const today = new Date().toDateString();
-  let total = 0;
+  let usd = 0;
+  let estimated = false;
   for (const rel of readdirSync(root, { recursive: true, encoding: "utf8" })) {
     const path = join(root, rel);
     if (!rel.endsWith(".md") || path === exclude) continue;
-    const data = readRecord<Partial<RunData>>(path)?.data;
-    if (!data?.started || new Date(data.started).toDateString() !== today) continue;
-    if (typeof data.cost_usd === "number") total += data.cost_usd;
-    if (typeof data.reserved_usd === "number" && !reservations.has(path)) total += data.reserved_usd;
+    const data = readRawRecord(path)?.data as Partial<Record<keyof RunData, unknown>> | undefined;
+    if (!data || typeof data !== "object" || typeof data.started !== "string" || new Date(data.started).toDateString() !== today) continue;
+    if (typeof data.cost_usd === "number" && Number.isFinite(data.cost_usd)) {
+      usd += data.cost_usd;
+      if (data.cost_estimated === true) estimated = true;
+    }
+    if (typeof data.reserved_usd === "number" && Number.isFinite(data.reserved_usd) && !reservations.has(path)) {
+      usd += data.reserved_usd;
+      estimated = true;
+    }
   }
-  return total;
+  return { usd, estimated };
 }
 
 const readGitConfig = (dir: string) => readFileSync(join(dir, ".git", "config"), "utf8");

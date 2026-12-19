@@ -6,10 +6,12 @@ import { csrf } from "hono/csrf";
 import type { Config } from "../config/schema.ts";
 import type { Secrets } from "../config/secrets.ts";
 import type { GitHubDeps } from "../connectors/github.ts";
+import { githubWebUrl } from "../connectors/git.ts";
 import { CODE_ROOT } from "../core/paths.ts";
-import { type ConflictDeps, resolveStatus, startResolve } from "../services/conflicts.ts";
-import { closePull, mergePull, openPullsFor, type PullAction, repoOverviews } from "../services/repos.ts";
-import { BoardPage, PullActionError, PullDoneRow, PullsFragment, pullMessageId, ReposPage, ResolveStatus } from "../views/pages.tsx";
+import { type ConflictDeps, listRuns, readRun, resolveStatus, runsForPulls, spendToday, startResolve } from "../services/conflicts.ts";
+import { closedPullsFor, closePull, mergePull, openPullsFor, type PullAction, repoOverviews } from "../services/repos.ts";
+import { BoardPage, ClosedPullsFragment, PullActionError, PullDoneRow, PullsFragment, pullMessageId, ReposPage, ResolveStatus } from "../views/pages.tsx";
+import { RunPage, RunsPage } from "../views/runs.tsx";
 
 /** Static files the UI needs, mapped to fixed paths so nothing else on disk can be served. */
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
@@ -47,9 +49,15 @@ export function createApp(ctx: AppContext) {
   app.get("/repos", async (c) => c.html(await page(<ReposPage repos={repoOverviews(ctx.config)} home={ctx.home} />)));
   app.get("/repos/:owner/:name/pulls", async (c) => {
     const repo = `${c.req.param("owner")}/${c.req.param("name")}`;
+    const runsOf = (pulls: { number: number }[]) => runsForPulls(ctx.home, repo, pulls.map((p) => p.number));
+    if (c.req.query("state") === "closed") {
+      const result = await closedPullsFor(repo, ctx);
+      if (result.kind === "not-watched") return c.text("Not a watched repo", 404);
+      return c.html(<ClosedPullsFragment repo={repo} result={result} runs={runsOf(result.kind === "ok" ? result.pulls : [])} />);
+    }
     const result = await openPullsFor(repo, ctx);
     if (result.kind === "not-watched") return c.text("Not a watched repo", 404);
-    return c.html(<PullsFragment repo={repo} result={result} />);
+    return c.html(<PullsFragment repo={repo} result={result} runs={runsOf(result.kind === "ok" ? result.pulls : [])} />);
   });
   app.post("/repos/:owner/:name/pulls/:number/merge", async (c) => {
     const target = pullTarget(c);
@@ -79,6 +87,14 @@ export function createApp(ctx: AppContext) {
     const result = resolveStatus(target.repo, target.number, ctx);
     if (result.kind === "not-watched") return c.text("Not a watched repo", 404);
     return c.html(result.run ? <ResolveStatus repo={target.repo} number={target.number} run={result.run} /> : "");
+  });
+  app.get("/runs", async (c) => c.html(await page(<RunsPage runs={listRuns(ctx.home)} spend={spendToday(ctx.home, ctx.config)} home={ctx.home} githubWeb={githubWebUrl(ctx.config.connectors.github)} />)));
+  app.get("/runs/:owner/:name/:number/:run", async (c) => {
+    const target = pullTarget(c);
+    if (!target) return c.text("No such run", 404);
+    const run = readRun(ctx.home, `${target.repo.replace("/", "__")}/pr-${target.number}/${c.req.param("run")}`);
+    if (!run) return c.text("No such run", 404);
+    return c.html(await page(<RunPage run={run} githubWeb={githubWebUrl(ctx.config.connectors.github)} />));
   });
   app.get("/health", (c) => c.json({ ok: true, home: ctx.home }));
 

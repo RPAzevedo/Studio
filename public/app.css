@@ -165,19 +165,146 @@ h3 {
     color: var(--pico-ins-color);
   }
 
-  & details {
-    display: inline-block;
-    margin: 0;
-    padding: 0;
-    border: 0;
-  }
-
-  & summary {
+  & a {
     font-size: 0.75rem;
   }
+}
 
-  & code {
-    font-size: 0.7rem;
+/* Runs: resolve-conflict run records. */
+
+.runs {
+  font-size: 0.9rem;
+
+  & td {
+    white-space: pre-line;
+  }
+}
+
+.run-status {
+  margin-left: 0;
+}
+
+.run-pushed {
+  color: var(--pico-ins-color);
+  border-color: var(--pico-ins-color);
+}
+
+.run-failed {
+  color: var(--pico-del-color);
+  border-color: var(--pico-del-color);
+}
+
+.run-running {
+  color: #b7791f;
+  border-color: #b7791f;
+}
+
+.run-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+
+  & dt {
+    font-weight: 600;
+  }
+
+  & dd {
+    margin: 0;
     word-break: break-all;
+  }
+}
+
+.run-log {
+  font-size: 0.9rem;
+
+  & time {
+    color: var(--pico-muted-color);
+    font-variant-numeric: tabular-nums;
+    margin-right: 0.5rem;
+  }
+}
+
+.record-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+pre.record-text {
+  max-height: 30rem;
+  overflow: auto;
+  padding: 0.75rem;
+  font-size: 0.8rem;
+}
+
+/* Repos page: Open / Merged & closed tabs, and each PR's folded resolve runs. */
+
+.pull-tabs {
+  display: flex;
+  gap: 0.35rem;
+  margin-bottom: 0.75rem;
+
+  & button {
+    width: auto;
+    margin: 0;
+    padding: 0.15rem 0.6rem;
+    font-size: 0.8rem;
+  }
+}
+
+.pull-merged {
+  color: #6f42c1;
+  border-color: #6f42c1;
+}
+
+.pull-runs td {
+  padding-top: 0;
+  font-size: 0.8rem;
+}
+
+.pull-runs details {
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  & summary {
+    color: var(--pico-muted-color);
+  }
+
+  & ul {
+    margin: 0.25rem 0 0;
+    padding-left: 0;
+  }
+
+  & li {
+    list-style: none;
+  }
+}
+
+.run-fold {
+  & > summary {
+    color: inherit;
+  }
+
+  & .run-record {
+    margin: 0.25rem 0 0.75rem 1rem;
+    padding-left: 0.75rem;
+    border-left: 2px solid var(--pico-muted-border-color);
+  }
+}
+
+.run-record.compact {
+  & h4 {
+    margin: 0.5rem 0 0.25rem;
+    font-size: 0.85rem;
+  }
+
+  & .run-log {
+    font-size: 0.8rem;
+    margin-bottom: 0.25rem;
+  }
+
+  & pre.record-text {
+    max-height: 18rem;
+    margin-bottom: 0.5rem;
   }
 }

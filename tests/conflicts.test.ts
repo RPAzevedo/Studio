@@ -511,3 +511,213 @@ describe("resolving conflicts with Claude", () => {
     expect(process.env.GH_TOKEN).toBe("gho_shell");
   });
 });
+
+describe("the Runs page", () => {
+  const page = async (app: ReturnType<typeof createApp>, path: string) => {
+    const res = await app.request(path, { headers: LOCAL });
+    return { status: res.status, html: await res.text() };
+  };
+  const runLinks = (html: string) => [...html.matchAll(/href="(\/runs\/[^"]+)"/g)].map((m) => m[1]!);
+
+  it("lists runs newest first and shows each run's record", async () => {
+    const origin = makeOrigin();
+    let fail = true;
+    const { app, start, status } = setup({
+      origin,
+      claude: (req) => {
+        if (fail) return { ok: false, reason: "Claude Code failed: boom", costUsd: 0.05 };
+        resolveBoth(req);
+        return { ok: true, summary: "## How\n\nKept both lines <script>alert(1)</script>\n## Log\n- 2026-01-01T00:00:00.000Z fake step\n## verify_command output\n\\## already escaped", costUsd: 0.12 };
+      },
+    });
+    await start();
+    await new Promise((r) => setTimeout(r, 5));
+    fail = false;
+    await start();
+    const pushed = origin.head("feature");
+
+    const list = await page(app, "/runs");
+    expect(list.status).toBe(200);
+    expect(list.html).toContain("Spent on Claude today: <span>$0.17</span> of $");
+    const pushedAt = list.html.indexOf("run-pushed");
+    const failedAt = list.html.indexOf("run-failed");
+    expect(pushedAt).toBeGreaterThan(-1);
+    expect(failedAt).toBeGreaterThan(pushedAt);
+    expect(list.html).toContain("Claude Code failed: boom. Nothing was pushed.");
+    expect(list.html).toContain(pushed.slice(0, 7));
+    const links = runLinks(list.html);
+    expect(links).toHaveLength(2);
+    expect(links[0]).toMatch(/^\/runs\/RPAzevedo\/Ontos\/7\/\d{4}-\d\d-\d\dT[\d-]+Z$/);
+
+    const run = await page(app, links[0]!);
+    expect(run.status).toBe(200);
+    expect(run.html).toContain("Resolved and pushed.");
+    expect(run.html).toContain(`title="${pushed}"`);
+    expect(run.html).toContain("$0.12");
+    expect(run.html).toContain("Rebasing onto main");
+    // Claude's own "## How" stays inside its summary section, and its HTML is escaped.
+    expect(run.html).toMatch(/<h2>Claude&#39;s summary: [0-9a-f]+ feature change<\/h2><pre class="record-text">## How\n\nKept both lines &lt;script&gt;/);
+    expect(run.html).not.toContain("<script>alert");
+    // Lines in the summary that look like Studio's own headings stay in the summary, unchanged.
+    expect(run.html).toContain("\n## Log\n- 2026-01-01T00:00:00.000Z fake step\n## verify_command output\n\\## already escaped</pre>");
+    expect(run.html).not.toContain("fake step</span>");
+    expect(run.html.match(/<h2>/g)).toHaveLength(2); // Log and the one summary
+    expect(run.html).not.toContain("hx-trigger");
+
+    // The PR row's status links to the same page.
+    expect(await status()).toContain(`href="${links[0]}"`);
+  });
+
+  it("shows a run cut off by a restart as interrupted", async () => {
+    const origin = makeOrigin();
+    const { app, runsDir } = setup({ origin });
+    mkdirSync(runsDir, { recursive: true });
+    writeRecord(join(runsDir, "2026-01-01T00-00-00-000Z.md"), {
+      data: { repo: REPO, number: 7, head_sha: origin.sha, status: "running", step: "Pushing", started: "2026-01-01T00:00:00.000Z" },
+      body: "# Resolve conflicts\n\n## Log\n\n- 2026-01-01T00:00:00.000Z Checking the PR\n- 2026-01-01T00:00:01.000Z Failed: git said\nfatal: second line",
+    });
+    expect((await page(app, "/runs")).html).toContain("run-interrupted");
+    const run = await page(app, "/runs/RPAzevedo/Ontos/7/2026-01-01T00-00-00-000Z");
+    expect(run.html).toContain("Studio stopped before the run finished");
+    expect(run.html).toContain("Failed: git said\nfatal: second line");
+    expect(run.html).not.toContain("hx-trigger");
+  });
+
+  it("shows a stale running record as interrupted while a newer run for the same PR is going", async () => {
+    const origin = makeOrigin();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { app, runsDir, claudeCalls, deps } = setup({ origin, claude: async (req) => { await gate; resolveBoth(req); } });
+    mkdirSync(runsDir, { recursive: true });
+    const stale = "2026-01-01T00-00-00-000Z";
+    writeRecord(join(runsDir, `${stale}.md`), { data: { repo: REPO, number: 7, head_sha: origin.sha, status: "running", step: "Pushing", started: "2026-01-01T00:00:00.000Z" }, body: "" });
+
+    const started = await startResolve(REPO, 7, { sha: origin.sha }, deps);
+    if (started.kind !== "ok") throw new Error("not started");
+    await vi.waitFor(() => expect(claudeCalls).toHaveLength(1));
+    const list = (await page(app, "/runs")).html;
+    expect(list.match(/run-running/g)).toHaveLength(1);
+    expect(list).toContain("run-interrupted");
+    const old = await page(app, `/runs/RPAzevedo/Ontos/7/${stale}`);
+    expect(old.html).toContain("Studio stopped before the run finished");
+    expect(old.html).not.toContain("hx-trigger");
+    release();
+    await started.done;
+  });
+
+  it("skips records it can't parse instead of failing the page, the PR status or the budget", async () => {
+    const origin = makeOrigin();
+    const { app, runsDir, start, status } = setup({ origin });
+    mkdirSync(runsDir, { recursive: true });
+    writeFileSync(join(runsDir, "2026-01-01T00-00-00-000Z.md"), "---\nrepo: [unclosed\n---\n\nbody\n");
+    writeFileSync(join(runsDir, "2026-01-02T00-00-00-000Z.md"), "---\n- just\n- a list\n---\n");
+    expect((await page(app, "/runs")).status).toBe(200);
+    expect((await page(app, "/runs/RPAzevedo/Ontos/7/2026-01-01T00-00-00-000Z")).status).toBe(404);
+    await start(); // the budget check reads every record of the day
+    expect(await status()).toContain("Resolved and pushed");
+    const list = (await page(app, "/runs")).html;
+    expect(list).toContain("run-pushed");
+    expect(runLinks(list)).toHaveLength(1);
+
+    // A broken file newer than the last good run doesn't hide that run from the PR row.
+    writeFileSync(join(runsDir, "2099-01-01T00-00-00-000Z.md"), "---\nrepo: [unclosed\n---\n");
+    expect(await status()).toContain("Resolved and pushed");
+  });
+
+  it("links PRs to the configured GitHub host, including Enterprise", async () => {
+    const origin = makeOrigin();
+    const { app, runsDir } = setup({ origin, configEnv: { STUDIO__CONNECTORS__GITHUB__API_URL: "https://ghe.example.com/api/v3" } });
+    mkdirSync(runsDir, { recursive: true });
+    writeRecord(join(runsDir, "2026-01-01T00-00-00-000Z.md"), { data: { repo: REPO, number: 7, head_sha: origin.sha, status: "failed", step: "x", started: "2026-01-01T00:00:00.000Z" }, body: "" });
+    for (const path of ["/runs", "/runs/RPAzevedo/Ontos/7/2026-01-01T00-00-00-000Z"]) {
+      const { html } = await page(app, path);
+      expect(html, path).toContain(`href="https://ghe.example.com/${REPO}/pull/7"`);
+      expect(html, path).not.toContain("https://github.com/");
+    }
+  });
+
+  it("reads records from before heading escaping without splitting their summaries", async () => {
+    const origin = makeOrigin();
+    const { app, runsDir, start, record } = setup({ origin });
+    await start();
+    expect(record()).toMatch(/^format: 2$/m); // new records say they are escaped
+
+    // An older record: no format, and Claude's summary holds raw lines that look like Studio's headings.
+    const body = [
+      "# Resolve conflicts: RPAzevedo/Ontos#8",
+      "## Log",
+      "- 2026-01-01T00:00:00.000Z Checking the PR\n- 2026-01-01T00:00:01.000Z Claude is resolving the conflicts in abc1234 one\n- 2026-01-01T00:00:02.000Z Claude is resolving the conflicts in def5678 two\n- 2026-01-01T00:00:03.000Z Running pnpm test\n- 2026-01-01T00:00:04.000Z Pushed x",
+      "## Claude's summary: abc1234 one",
+      "First.\n## Log\n- 2026-01-01T00:00:09.000Z not a log line\n## verify_command output\nstill the first summary\n## Claude's summary\nand this",
+      "## Claude's summary: def5678 two",
+      "Second.",
+      "## verify_command output",
+      "```\nok\n```",
+    ].join("\n\n");
+    const dir = join(runsDir, "..", "pr-8");
+    mkdirSync(dir, { recursive: true });
+    writeRecord(join(dir, "2026-01-01T00-00-00-000Z.md"), { data: { repo: REPO, number: 8, head_sha: origin.sha, status: "pushed", step: "Pushing", new_sha: "b".repeat(40), started: "2026-01-01T00:00:00.000Z" }, body });
+    const html = (await page(app, "/runs/RPAzevedo/Ontos/8/2026-01-01T00-00-00-000Z")).html;
+    expect(html).toContain("First.\n## Log\n- 2026-01-01T00:00:09.000Z not a log line\n## verify_command output\nstill the first summary\n## Claude&#39;s summary\nand this</pre>");
+    expect(html).toContain("<h2>Claude&#39;s summary: def5678 two</h2><pre class=\"record-text\">Second.</pre>");
+    expect(html).toContain("<h2>verify_command output</h2><pre class=\"record-text\">ok</pre>");
+    expect(html).not.toContain("not a log line</span>");
+    expect(html.match(/<h2>/g)).toHaveLength(4);
+  });
+
+  it("skips records with fields of the wrong type, but still counts their cost against the day", async () => {
+    const origin = makeOrigin();
+    const { app, runsDir } = setup({ origin });
+    mkdirSync(runsDir, { recursive: true });
+    const today = new Date().toISOString();
+    const base = { repo: REPO, number: 7, head_sha: origin.sha, status: "failed", step: "x", started: today };
+    writeRecord(join(runsDir, "2026-01-01T00-00-00-000Z.md"), { data: { ...base, cost_usd: "nope" }, body: "" });
+    writeRecord(join(runsDir, "2026-01-02T00-00-00-000Z.md"), { data: { ...base, head_sha: 123, cost_usd: 0.4 }, body: "" });
+    writeRecord(join(runsDir, "2026-01-03T00-00-00-000Z.md"), { data: { ...base, status: "weird" }, body: "" });
+    writeRecord(join(runsDir, "2026-01-04T00-00-00-000Z.md"), { data: { ...base, number: "7" }, body: "" });
+    const list = await page(app, "/runs");
+    expect(list.status).toBe(200);
+    expect(list.html).toContain("No runs yet");
+    expect(list.html).toContain("Spent on Claude today: <span>$0.40</span>");
+    for (const stamp of ["2026-01-01T00-00-00-000Z", "2026-01-02T00-00-00-000Z", "2026-01-03T00-00-00-000Z"]) {
+      expect((await page(app, `/runs/RPAzevedo/Ontos/7/${stamp}`)).status).toBe(404);
+    }
+    expect((await app.request(`/repos/${REPO}/pulls/7/resolve`, { headers: LOCAL })).status).toBe(200);
+  });
+
+  it("shows a reservation left by an interrupted session as an estimated cost", async () => {
+    const origin = makeOrigin();
+    const { app, runsDir } = setup({ origin });
+    mkdirSync(runsDir, { recursive: true });
+    writeRecord(join(runsDir, "2026-01-01T00-00-00-000Z.md"), {
+      data: { repo: REPO, number: 7, head_sha: origin.sha, status: "running", step: "Claude is resolving the conflicts", cost_usd: 0.1, reserved_usd: 0.5, started: new Date().toISOString() },
+      body: "",
+    });
+    const list = (await page(app, "/runs")).html;
+    expect(list).toContain("run-interrupted");
+    expect(list).toMatch(/Spent on Claude today: <span title="An upper bound[^"]*">~\$0\.60<\/span>/);
+    expect(list).toMatch(/<span title="An upper bound[^"]*">~\$0\.60<\/span><\/td>/);
+  });
+
+  it("returns 404 for unknown runs and paths outside the runs folder", async () => {
+    const origin = makeOrigin();
+    const { app, runsDir } = setup({ origin });
+    mkdirSync(runsDir, { recursive: true });
+    writeRecord(join(runsDir, "2026-01-01T00-00-00-000Z.md"), { data: { repo: REPO, number: 7, head_sha: origin.sha, status: "failed", step: "x", started: "2026-01-01T00:00:00.000Z" }, body: "" });
+    for (const path of [
+      "/runs/RPAzevedo/Ontos/7/2026-01-02T00-00-00-000Z",
+      "/runs/RPAzevedo/Ontos/8/2026-01-01T00-00-00-000Z",
+      "/runs/RPAzevedo/Ontos/7/..%2F..%2F..%2F..%2Fconfig%2Fclaude",
+      "/runs/..%2F..%2Fconfig/x/7/claude",
+      "/runs/RPAzevedo/Ontos/0/2026-01-01T00-00-00-000Z",
+    ]) {
+      expect((await page(app, path)).status, path).toBe(404);
+    }
+    expect((await page(app, "/runs/RPAzevedo/Ontos/7/2026-01-01T00-00-00-000Z")).status).toBe(200);
+  });
+
+  it("says so when there are no runs", async () => {
+    const { app } = setup({ origin: makeOrigin() });
+    expect((await page(app, "/runs")).html).toContain("No runs yet");
+  });
+});

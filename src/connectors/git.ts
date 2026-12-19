@@ -21,6 +21,8 @@ export function gitAuth(gh: GitHubConnectorConfig, secrets: Secrets): GitAuth {
 
 /** The HTTPS clone URL of a repo on the configured GitHub. */
 export const githubRemoteUrl = (gh: GitHubConnectorConfig, repo: string) => `https://${githubHost(gh.api_url)}/${repo}.git`;
+/** The web address of the configured GitHub (github.com, a *.ghe.com tenant or an Enterprise Server host), for links. */
+export const githubWebUrl = (gh: GitHubConnectorConfig) => `https://${githubHost(gh.api_url)}`;
 
 /** The environment of every child process Studio starts in a checkout: no GitHub tokens, no prompts. */
 export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
