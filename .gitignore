@@ -1,5 +1,56 @@
+# ── Dependencies ──────────────────────────────────────────────
 node_modules/
+.pnpm-store/
+
+# ── Secrets ───────────────────────────────────────────────────
+# Real secrets live in the data home (~/Data/Studio/.env), never here.
 .env
-*.log
-.DS_Store
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ── Studio data must never land in the code repo ──────────────
+# Root-anchored so templates/home/{data,runs,logs} stay tracked.
+/data/
+/runs/
+/logs/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.db
+
+# ── Build output and caches ───────────────────────────────────
+dist/
+build/
+*.tsbuildinfo
+.cache/
+.vite/
+.eslintcache
 coverage/
+
+# ── Logs ──────────────────────────────────────────────────────
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ── Test artifacts ────────────────────────────────────────────
+test-results/
+playwright-report/
+tests/fixtures/tmp/
+
+# ── Editors and OS ────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+._*
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*~
+
+# ── Local AI tool settings ────────────────────────────────────
+.claude/settings.local.json
