@@ -1,4 +1,4 @@
-/** Minimal GitHub REST client. It owns URLs, headers, error wording and token redaction. */
+/** Minimal GitHub client (REST plus one GraphQL query). It owns URLs, headers, error wording and token redaction. */
 import type { GitHubConnectorConfig } from "../config/schema.ts";
 import { type CommandRunner, redact, resolveGitHubToken, type Secrets } from "../config/secrets.ts";
 
@@ -12,6 +12,15 @@ export interface GitHubDeps {
   run?: CommandRunner;
 }
 
+export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
+export type MergeMethod = (typeof MERGE_METHODS)[number];
+
+/**
+ * Combined result of all checks and commit statuses on the PR's head commit.
+ * "unknown" means the token may not read them (e.g. a fine-grained token without Checks or Commit statuses access).
+ */
+export type CiState = "success" | "failure" | "pending" | "none" | "unknown";
+
 export interface PullSummary {
   number: number;
   title: string;
@@ -21,6 +30,19 @@ export interface PullSummary {
   base: string;
   labels: string[];
   updatedAt: string;
+  headSha: string;
+  ci: CiState;
+  mergeable: "mergeable" | "conflicting" | "unknown";
+  /** GitHub's mergeStateStatus, e.g. CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE. */
+  mergeState: string;
+}
+
+export interface OpenPullList {
+  pulls: PullSummary[];
+  /** Methods the repo allows, in MERGE_METHODS order. */
+  mergeMethods: MergeMethod[];
+  /** The method GitHub preselects for the token's user in this repo. */
+  defaultMergeMethod: MergeMethod;
 }
 
 export interface GitHubClient {
@@ -28,22 +50,99 @@ export interface GitHubClient {
   tokenSource: string;
   getRepo(repo: string): Promise<{ private: boolean; defaultBranch: string }>;
   hasFile(repo: string, path: string): Promise<boolean>;
-  /** Open PRs, most recently updated first. Returns at most PULLS_PAGE_SIZE. */
-  listOpenPulls(repo: string): Promise<PullSummary[]>;
+  /** Open PRs, most recently updated first, with CI status. Returns at most PULLS_PAGE_SIZE. */
+  listOpenPulls(repo: string): Promise<OpenPullList>;
+  /** Merges only if the head is still `sha`, so commits pushed after the page loaded are never merged unseen. */
+  mergePull(repo: string, number: number, opts: { method: MergeMethod; sha: string }): Promise<void>;
+  closePull(repo: string, number: number): Promise<void>;
 }
 
 export const PULLS_PAGE_SIZE = 100;
 
-/** The fields Studio reads from GET /repos/{owner}/{repo}/pulls. */
+/**
+ * The GraphQL endpoint for a REST API URL.
+ * https://api.github.com → https://api.github.com/graphql; Enterprise Server …/api/v3 → …/api/graphql.
+ */
+export function graphqlUrl(apiUrl: string): string {
+  const base = apiUrl.replace(/\/+$/, "");
+  return /\/api\/v3$/.test(base) ? base.replace(/\/v3$/, "/graphql") : `${base}/graphql`;
+}
+
+const OPEN_PULLS_QUERY = `query($owner: String!, $name: String!, $first: Int!) {
+  repository(owner: $owner, name: $name) {
+    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
+    pullRequests(states: OPEN, first: $first, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes {
+        number title url isDraft baseRefName headRefOid updatedAt mergeable mergeStateStatus
+        author { login }
+        labels(first: 20) { nodes { name } }
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      }
+    }
+  }
+}`;
+
+/** The fields Studio reads from OPEN_PULLS_QUERY. */
+interface RawRepo {
+  mergeCommitAllowed: boolean;
+  squashMergeAllowed: boolean;
+  rebaseMergeAllowed: boolean;
+  viewerDefaultMergeMethod: "MERGE" | "SQUASH" | "REBASE";
+  /** A node is null when GitHub refused a non-nullable field inside it. */
+  pullRequests: { nodes: (RawPull | null)[] };
+}
+
 interface RawPull {
   number: number;
   title: string;
-  html_url: string;
-  user: { login: string } | null;
-  draft?: boolean;
-  base: { ref: string };
-  labels: { name: string }[];
-  updated_at: string;
+  url: string;
+  isDraft: boolean;
+  baseRefName: string;
+  headRefOid: string;
+  updatedAt: string;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  mergeStateStatus: string;
+  author: { login: string } | null;
+  labels: { nodes: { name: string }[] } | null;
+  commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] };
+}
+
+interface GraphQLError {
+  type?: string;
+  message?: string;
+  path?: (string | number)[];
+}
+
+/** UI wording for a GraphQL error that left no usable data. */
+function graphqlFailure(error: GraphQLError | undefined, token: string): string {
+  if (!error) return "GitHub returned no data";
+  if (error.type === "NOT_FOUND") return "Not found, or the token cannot see it";
+  return redact(`GitHub said: ${error.message ?? "unknown error"}`, { token });
+}
+
+/** Indexes of PR nodes whose CI rollup GitHub refused, from paths like repository.pullRequests.nodes.3.commits…statusCheckRollup. */
+function pullsWithHiddenCi(errors: GraphQLError[]): Set<number> {
+  const hidden = new Set<number>();
+  for (const { path = [] } of errors) {
+    const index = path[3];
+    if (path[1] === "pullRequests" && typeof index === "number" && path.includes("statusCheckRollup")) hidden.add(index);
+  }
+  return hidden;
+}
+
+function ciState(rollup: string | undefined): CiState {
+  switch (rollup) {
+    case "SUCCESS":
+      return "success";
+    case "FAILURE":
+    case "ERROR":
+      return "failure";
+    case "PENDING":
+    case "EXPECTED":
+      return "pending";
+    default:
+      return "none";
+  }
 }
 
 /**
@@ -64,17 +163,43 @@ export async function connectGitHub(gh: GitHubConnectorConfig, secrets: Secrets,
     "user-agent": "studio",
   };
 
-  const get = async (path: string): Promise<Response> => {
+  const request = async (url: string, init: { method?: string; body?: unknown } = {}): Promise<Response> => {
     try {
-      return await doFetch(`${gh.api_url}${path}`, { headers });
+      return await doFetch(url, {
+        method: init.method ?? "GET",
+        headers: init.body === undefined ? headers : { ...headers, "content-type": "application/json" },
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      });
     } catch (err) {
       throw new GitHubError(redact(`Could not reach GitHub: ${String(err)}`, { token }));
     }
   };
+  const get = (path: string) => request(`${gh.api_url}${path}`);
   const getJson = async <T,>(path: string): Promise<T> => {
     const res = await get(path);
     if (!res.ok) throw new GitHubError(res.status === 404 ? "Not found, or the token cannot see it" : `GitHub returned HTTP ${res.status}`);
     return (await res.json()) as T;
+  };
+  /**
+   * Runs a query and returns its data with any field errors. GraphQL answers partially: a field the token
+   * may not read comes back null with an error naming its path. So this throws only when there is no data at all.
+   */
+  const graphql = async <T,>(query: string, variables: Record<string, unknown>): Promise<{ data: T; errors: GraphQLError[] }> => {
+    const res = await request(graphqlUrl(gh.api_url), { method: "POST", body: { query, variables } });
+    if (!res.ok) throw new GitHubError(`GitHub returned HTTP ${res.status}`);
+    const body = (await res.json()) as { data?: T | null; errors?: GraphQLError[] };
+    const errors = body.errors ?? [];
+    if (!body.data) throw new GitHubError(graphqlFailure(errors[0], token));
+    return { data: body.data, errors };
+  };
+  /** A PR write (merge, close). GitHub's own message is shown where it explains a refusal. */
+  const writePull = async (path: string, method: "PUT" | "PATCH", body: unknown, verb: string): Promise<void> => {
+    const res = await request(`${gh.api_url}${path}`, { method, body });
+    if (res.ok) return;
+    const message = ((await res.json().catch(() => ({}))) as { message?: string }).message;
+    if (res.status === 409) throw new GitHubError("The PR changed since this page loaded. Refresh and try again.");
+    if (res.status === 403 || res.status === 404) throw new GitHubError(`The token can't ${verb} this PR. It needs pull request and contents write access.`);
+    throw new GitHubError(redact(message ? `GitHub refused: ${message}` : `GitHub returned HTTP ${res.status}`, { token }));
   };
 
   return {
@@ -87,17 +212,38 @@ export async function connectGitHub(gh: GitHubConnectorConfig, secrets: Secrets,
       return (await get(`/repos/${repo}/contents/${path}`)).ok;
     },
     async listOpenPulls(repo) {
-      const pulls = await getJson<RawPull[]>(`/repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=${PULLS_PAGE_SIZE}`);
-      return pulls.map((p) => ({
-        number: p.number,
-        title: p.title,
-        url: p.html_url,
-        author: p.user?.login ?? "unknown",
-        draft: p.draft ?? false,
-        base: p.base.ref,
-        labels: p.labels.map((l) => l.name),
-        updatedAt: p.updated_at,
-      }));
+      const [owner, name] = repo.split("/");
+      const { data, errors } = await graphql<{ repository: RawRepo | null }>(OPEN_PULLS_QUERY, { owner, name, first: PULLS_PAGE_SIZE });
+      const r = data.repository;
+      if (!r) throw new GitHubError(graphqlFailure(errors.find((e) => e.path?.[0] === "repository") ?? errors[0], token));
+      const ciHidden = pullsWithHiddenCi(errors);
+      const allowed = { merge: r.mergeCommitAllowed, squash: r.squashMergeAllowed, rebase: r.rebaseMergeAllowed };
+      const mergeMethods = MERGE_METHODS.filter((m) => allowed[m]);
+      const preferred = r.viewerDefaultMergeMethod.toLowerCase() as MergeMethod;
+      return {
+        mergeMethods,
+        defaultMergeMethod: mergeMethods.includes(preferred) ? preferred : (mergeMethods[0] ?? "merge"),
+        pulls: r.pullRequests.nodes.flatMap((p, i) => (p ? [{ p, i }] : [])).map(({ p, i }) => ({
+          number: p.number,
+          title: p.title,
+          url: p.url,
+          author: p.author?.login ?? "unknown",
+          draft: p.isDraft,
+          base: p.baseRefName,
+          labels: (p.labels?.nodes ?? []).map((l) => l.name),
+          updatedAt: p.updatedAt,
+          headSha: p.headRefOid,
+          ci: ciHidden.has(i) ? "unknown" : ciState(p.commits.nodes[0]?.commit.statusCheckRollup?.state),
+          mergeable: p.mergeable === "MERGEABLE" ? "mergeable" : p.mergeable === "CONFLICTING" ? "conflicting" : "unknown",
+          mergeState: p.mergeStateStatus,
+        })),
+      };
+    },
+    async mergePull(repo, number, { method, sha }) {
+      await writePull(`/repos/${repo}/pulls/${number}/merge`, "PUT", { merge_method: method, sha }, "merge");
+    },
+    async closePull(repo, number) {
+      await writePull(`/repos/${repo}/pulls/${number}`, "PATCH", { state: "closed" }, "close");
     },
   };
 }

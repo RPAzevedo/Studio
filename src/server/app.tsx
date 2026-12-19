@@ -1,13 +1,14 @@
 /** @jsxImportSource hono/jsx */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
+import { csrf } from "hono/csrf";
 import type { Config } from "../config/schema.ts";
 import type { Secrets } from "../config/secrets.ts";
 import type { GitHubDeps } from "../connectors/github.ts";
 import { CODE_ROOT } from "../core/paths.ts";
-import { openPullsFor, repoOverviews } from "../services/repos.ts";
-import { BoardPage, PullsFragment, ReposPage } from "../views/pages.tsx";
+import { closePull, mergePull, openPullsFor, type PullAction, repoOverviews } from "../services/repos.ts";
+import { BoardPage, PullActionError, PullDoneRow, PullsFragment, pullMessageId, ReposPage } from "../views/pages.tsx";
 
 /** Static files the UI needs, mapped to fixed paths so nothing else on disk can be served. */
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
@@ -34,15 +35,32 @@ export function createApp(ctx: AppContext) {
     await next();
   });
 
+  // Blocks cross-site form posts: a page on another site can send a POST to 127.0.0.1 with a valid Host,
+  // but the browser marks it with its own Origin and Sec-Fetch-Site.
+  app.use("*", csrf({ origin: [...allowedHosts].map((h) => `http://${h}`) }));
+
   // Pico CSS needs standards mode, so every page starts with a doctype.
   const page = async (node: { toString(): string | Promise<string> }) => `<!DOCTYPE html>${await node.toString()}`;
 
   app.get("/", async (c) => c.html(await page(<BoardPage config={ctx.config} />)));
   app.get("/repos", async (c) => c.html(await page(<ReposPage repos={repoOverviews(ctx.config)} home={ctx.home} />)));
   app.get("/repos/:owner/:name/pulls", async (c) => {
-    const result = await openPullsFor(`${c.req.param("owner")}/${c.req.param("name")}`, ctx);
+    const repo = `${c.req.param("owner")}/${c.req.param("name")}`;
+    const result = await openPullsFor(repo, ctx);
     if (result.kind === "not-watched") return c.text("Not a watched repo", 404);
-    return c.html(<PullsFragment result={result} />);
+    return c.html(<PullsFragment repo={repo} result={result} />);
+  });
+  app.post("/repos/:owner/:name/pulls/:number/merge", async (c) => {
+    const target = pullTarget(c);
+    if (!target) return c.text("Bad PR number", 400);
+    const form = await c.req.parseBody();
+    const result = await mergePull(target.repo, target.number, { method: String(form.method ?? ""), sha: String(form.sha ?? "") }, ctx);
+    return actionResponse(c, target, result, "merged");
+  });
+  app.post("/repos/:owner/:name/pulls/:number/close", async (c) => {
+    const target = pullTarget(c);
+    if (!target) return c.text("Bad PR number", 400);
+    return actionResponse(c, target, await closePull(target.repo, target.number, ctx), "closed");
   });
   app.get("/health", (c) => c.json({ ok: true, home: ctx.home }));
 
@@ -54,4 +72,26 @@ export function createApp(ctx: AppContext) {
   }
 
   return app;
+}
+
+interface PullTarget {
+  repo: string;
+  number: number;
+}
+
+function pullTarget(c: Context): PullTarget | undefined {
+  const raw = c.req.param("number") ?? "";
+  const number = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(number) || number < 1) return undefined;
+  return { repo: `${c.req.param("owner")}/${c.req.param("name")}`, number };
+}
+
+/** Success replaces the PR's row. A failure goes into the row's message cell, leaving the buttons usable. */
+function actionResponse(c: Context, target: PullTarget, result: PullAction, done: "merged" | "closed") {
+  if (result.kind === "not-watched") return c.text("Not a watched repo", 404);
+  if (result.kind === "invalid") return c.text(result.reason, 400);
+  if (result.kind === "ok") return c.html(<PullDoneRow number={target.number} action={done} />);
+  c.header("HX-Retarget", `#${pullMessageId(target.repo, target.number)}`);
+  c.header("HX-Reswap", "innerHTML");
+  return c.html(<PullActionError reason={result.reason} />);
 }
