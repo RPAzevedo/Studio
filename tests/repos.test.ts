@@ -5,6 +5,7 @@ import { loadConfig } from "../src/config/load.ts";
 import { loadSecrets } from "../src/config/secrets.ts";
 import { type GitHubDeps, graphqlUrl } from "../src/connectors/github.ts";
 import { createApp } from "../src/server/app.tsx";
+import { pullMessageId } from "../src/views/pages.tsx";
 import { fakeGh, LOCAL, newHome } from "./helpers.ts";
 
 const TOKEN = "ghp_supersecrettoken123";
@@ -261,7 +262,7 @@ describe("merging and closing PRs", () => {
     const refused = setup({ respond: () => Response.json({ message: "Required status check \"ci\" is expected." }, { status: 405 }) });
     const res = await refused.act("merge", { method: "merge", sha: SHA });
     expect(res.status).toBe(200);
-    expect(res.headers.get("HX-Retarget")).toBe("#pr-msg-RPAzevedo-Ontos-7");
+    expect(res.headers.get("HX-Retarget")).toBe("#pr-msg-RPAzevedo_2fOntos-7");
     expect(res.headers.get("HX-Reswap")).toBe("innerHTML");
     expect(await res.text()).toContain("GitHub refused: Required status check &quot;ci&quot; is expected.");
 
@@ -275,6 +276,14 @@ describe("merging and closing PRs", () => {
     const html = await (await down.act("close")).text();
     expect(html).toContain("Could not reach GitHub");
     expect(html).not.toContain(TOKEN);
+  });
+
+  it("gives each repo's rows distinct message ids, safe as CSS selectors", () => {
+    const repos = ["acme/foo.js", "acme/foo-js", "acme/foo_js", "a-b/c", "a/b-c"];
+    const ids = repos.map((r) => pullMessageId(r, 7));
+    expect(new Set(ids).size).toBe(repos.length);
+    for (const id of ids) expect(id).toMatch(/^pr-msg-[A-Za-z0-9_-]+$/);
+    expect(pullMessageId("acme/foo.js", 7)).toBe("pr-msg-acme_2ffoo_2ejs-7");
   });
 
   it("rejects a bad merge method, SHA or PR number without calling GitHub", async () => {

@@ -85,8 +85,14 @@ function mergeHint(p: PullSummary): string | undefined {
   return undefined;
 }
 
-/** DOM id of a row's message cell. Action errors are swapped into it. */
-export const pullMessageId = (repo: string, number: number) => `pr-msg-${repo.replace(/[^\w-]/g, "-")}-${number}`;
+/**
+ * DOM id of a row's message cell. Action errors are swapped into it.
+ * Escapes reversibly (letters, digits and "-" kept; anything else becomes "_" plus its hex code, so
+ * "/" → "_2f", "." → "_2e", "_" → "_5f"). Distinct repos such as acme/foo.js and acme/foo-js thus get
+ * distinct ids, and the id needs no further escaping in a CSS selector.
+ */
+export const pullMessageId = (repo: string, number: number) =>
+  `pr-msg-${repo.replace(/[^A-Za-z0-9-]/g, (ch) => `_${ch.charCodeAt(0).toString(16).padStart(2, "0")}`)}-${number}`;
 
 const COLUMN_COUNT = 7;
 
