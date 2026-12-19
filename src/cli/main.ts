@@ -26,10 +26,15 @@ program
   .action((path: string | undefined, opts: { force?: boolean; pointer: boolean; git: boolean }) => {
     const home = resolveHome({ flag: path ?? homeFlag() }).path;
     const result = initHome(home, opts);
-    console.log(`Created data home at ${result.home}`);
+    console.log(`Data home ready at ${result.home}`);
     if (result.pointerFile) console.log(`Pointer file: ${result.pointerFile}`);
     if (result.git) console.log("Initialised a git repo in the data home");
-    console.log(`\nNext:\n  1. Add your keys to ${home}/.env\n  2. Run: studio doctor`);
+    console.log(
+      `\nNext:\n  1. Add ANTHROPIC_API_KEY to ${home}/.env (https://console.anthropic.com/settings/keys)` +
+        `\n  2. For GitHub, either add GITHUB_TOKEN there or set token_from: gh in ${home}/config/connectors.yaml` +
+        `\n  3. List the repos to review in ${home}/config/pr-review.yaml` +
+        `\n  4. Run: studio doctor`,
+    );
   });
 
 program

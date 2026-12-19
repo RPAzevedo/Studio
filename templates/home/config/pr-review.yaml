@@ -13,18 +13,14 @@ defaults:
   # resolve_conflicts:
   #   verify_command: pnpm install && pnpm test
 
-repos:
-  - repo: RPAzevedo/Ontos
-    directions_file: CLAUDE.md          # used when the file exists
-  - repo: RPAzevedo/Gammy
-    directions_file: CLAUDE.md
-    directions: |
-      Gammy gives students instant AI feedback on GAMSAT Section 2 essays.
-      Flag anything that could expose student essays or personal data,
-      and any change to prompts or marking logic that lacks tests.
+# List the repos Studio should review. Each entry can override any of the defaults above.
+repos: []
+#  - repo: owner/name
+#    directions_file: CLAUDE.md          # used when the file exists in the repo
+#    directions: |
+#      What reviewers of this repo should pay extra attention to.
 
 # Test mode: review PRs that are already approved or merged. Never posts to GitHub.
 backfill:
   include: [merged, approved]
-  since: 2026-09-01
   limit_per_repo: 10

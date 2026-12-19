@@ -13,20 +13,28 @@ Architecture: [Studio architecture](https://claude.ai/artifact/ACgA9USw6Yd6cS8Yq
 
 Studio finds the data home from `--home`, then `STUDIO_HOME`, then `~/.config/studio/home`, then `~/Data/Studio`.
 
-## Getting started
+## Prerequisites
 
-Node.js and pnpm versions are pinned in `.tool-versions` for [asdf](https://asdf-vm.com).
+- **macOS or Linux** with `git`.
+- **Node.js 22.12 or later and pnpm 10.** The exact versions are pinned in `.tool-versions` for [asdf](https://asdf-vm.com), which is the recommended setup. `nvm use` (via `.nvmrc`) or any other install works too; see [pnpm.io/installation](https://pnpm.io/installation) for pnpm.
+- **An Anthropic API key** from [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys).
+- **GitHub access**, either way:
+  - the [gh CLI](https://cli.github.com), logged in with `gh auth login` (recommended: the token stays in the macOS keychain), or
+  - a [fine-grained token](https://github.com/settings/personal-access-tokens) for the repos you want reviewed, with read access to Contents, Metadata, Pull requests and Commit statuses. Merging and closing PRs from Studio also needs write access to Contents and Pull requests.
+
+## Getting started
 
 ```sh
 cd ~/Code/Apps/Studio
-asdf plugin add nodejs   # once per machine
+asdf plugin add nodejs   # once per machine (skip if you don't use asdf)
 asdf plugin add pnpm     # once per machine
 asdf install             # installs the versions in .tool-versions
 pnpm install
-ln -s "$PWD/bin/studio" ~/.local/bin/studio     # optional: any folder on your PATH
+mkdir -p ~/.local/bin && ln -s "$PWD/bin/studio" ~/.local/bin/studio   # optional; ~/.local/bin must be on your PATH
 
 studio init ~/Data/Studio      # creates the data home, its git repo and the pointer file
 open -e ~/Data/Studio/.env     # add ANTHROPIC_API_KEY and GITHUB_TOKEN (or see "GitHub token" below)
+open -e ~/Data/Studio/config/pr-review.yaml   # list the repos to review under repos:
 studio doctor                  # checks config, secrets, Claude and GitHub access
 studio serve                   # http://127.0.0.1:4800
 ```

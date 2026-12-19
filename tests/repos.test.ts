@@ -6,7 +6,7 @@ import { loadSecrets } from "../src/config/secrets.ts";
 import { type GitHubDeps, graphqlUrl } from "../src/connectors/github.ts";
 import { createApp } from "../src/server/app.tsx";
 import { pullMessageId } from "../src/views/pages.tsx";
-import { fakeGh, LOCAL, newHome } from "./helpers.ts";
+import { fakeGh, LOCAL, newHome, watch } from "./helpers.ts";
 
 const TOKEN = "ghp_supersecrettoken123";
 const SHA = "a".repeat(40);
@@ -65,6 +65,7 @@ interface SetupOptions {
 
 function setup(opts: SetupOptions = {}) {
   const home = newHome();
+  watch(home, ["RPAzevedo/Ontos", "RPAzevedo/Gammy"]);
   writeFileSync(join(home, ".env"), opts.dotenv ?? `GITHUB_TOKEN=${TOKEN}\n`, { mode: 0o600 });
   const calls: Call[] = [];
   const fakeFetch = (async (url: string | URL, init?: RequestInit) => {
