@@ -8,4 +8,22 @@ while [ -L "$SOURCE" ]; do
   [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
 done
 ROOT="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+
+# Use the Node version pinned in .tool-versions, even under cron: cron's PATH has
+# no asdf shims, and its working folder is not this repo, so asdf would otherwise
+# fall back to your global version.
+ASDF_HOME="${ASDF_DATA_DIR:-$HOME/.asdf}"
+if [ -d "$ASDF_HOME/shims" ]; then
+  export PATH="$ASDF_HOME/shims:$PATH"
+  if [ -f "$ROOT/.tool-versions" ]; then
+    NODE_VERSION="$(awk '$1 == "nodejs" { print $2 }' "$ROOT/.tool-versions")"
+    if [ -n "$NODE_VERSION" ]; then export ASDF_NODEJS_VERSION="$NODE_VERSION"; fi
+  fi
+fi
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "studio: node not found. Run 'asdf install' in $ROOT." >&2
+  exit 1
+fi
+
 exec "$ROOT/node_modules/.bin/tsx" --tsconfig "$ROOT/tsconfig.json" "$ROOT/src/cli/main.ts" "$@"
