@@ -8,7 +8,8 @@
     "studio": "bin/studio"
   },
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22.12",
+    "pnpm": ">=10"
   },
   "scripts": {
     "studio": "tsx src/cli/main.ts",
