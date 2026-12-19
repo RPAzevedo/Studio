@@ -3,45 +3,84 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/load.ts";
 import { loadSecrets } from "../src/config/secrets.ts";
-import type { GitHubDeps } from "../src/connectors/github.ts";
+import { type GitHubDeps, graphqlUrl } from "../src/connectors/github.ts";
 import { createApp } from "../src/server/app.tsx";
 import { fakeGh, LOCAL, newHome } from "./helpers.ts";
 
 const TOKEN = "ghp_supersecrettoken123";
+const SHA = "a".repeat(40);
+/** Headers of a same-origin htmx form post. */
+const POST = { ...LOCAL, origin: "http://127.0.0.1:4800", "content-type": "application/x-www-form-urlencoded" };
 
+/** A PR node as GitHub's GraphQL API returns it. */
 const pull = (n: number, extra: Record<string, unknown> = {}) => ({
   number: n,
   title: `PR <b>${n}</b>`,
-  html_url: `https://github.com/RPAzevedo/Ontos/pull/${n}`,
-  user: { login: "octocat" },
-  draft: false,
-  base: { ref: "main" },
-  labels: [],
-  updated_at: "2026-12-18T10:00:00Z",
+  url: `https://github.com/RPAzevedo/Ontos/pull/${n}`,
+  isDraft: false,
+  baseRefName: "main",
+  headRefOid: SHA,
+  updatedAt: "2026-12-18T10:00:00Z",
+  mergeable: "MERGEABLE",
+  mergeStateStatus: "CLEAN",
+  author: { login: "octocat" },
+  labels: { nodes: [] },
+  commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
   ...extra,
 });
+
+const rollup = (state: string | null) => ({ commits: { nodes: [{ commit: { statusCheckRollup: state ? { state } : null } }] } });
+
+const repoResponse = (pulls: unknown[], settings: Record<string, unknown> = {}) =>
+  Response.json({
+    data: {
+      repository: {
+        mergeCommitAllowed: true,
+        squashMergeAllowed: true,
+        rebaseMergeAllowed: false,
+        viewerDefaultMergeMethod: "SQUASH",
+        pullRequests: { nodes: pulls },
+        ...settings,
+      },
+    },
+  });
+
+interface Call {
+  url: string;
+  method: string;
+  auth?: string;
+  body?: Record<string, unknown>;
+}
 
 interface SetupOptions {
   /** Contents of the data home's .env. */
   dotenv?: string;
   /** STUDIO__ config overrides. */
   configEnv?: NodeJS.ProcessEnv;
-  /** GitHub's answer to every request. Defaults to an empty list. */
-  respond?: () => Response | Promise<Response>;
+  /** GitHub's answer to every request. Defaults to a repo with no open PRs. */
+  respond?: (call: Call) => Response | Promise<Response>;
   run?: GitHubDeps["run"];
 }
 
 function setup(opts: SetupOptions = {}) {
   const home = newHome();
   writeFileSync(join(home, ".env"), opts.dotenv ?? `GITHUB_TOKEN=${TOKEN}\n`, { mode: 0o600 });
-  const calls: { url: string; auth?: string }[] = [];
+  const calls: Call[] = [];
   const fakeFetch = (async (url: string | URL, init?: RequestInit) => {
-    calls.push({ url: String(url), auth: (init?.headers as Record<string, string>).authorization });
-    return opts.respond ? opts.respond() : Response.json([]);
+    const call: Call = {
+      url: String(url),
+      method: init?.method ?? "GET",
+      auth: (init?.headers as Record<string, string>).authorization,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    };
+    calls.push(call);
+    return opts.respond ? opts.respond(call) : repoResponse([]);
   }) as typeof fetch;
   const app = createApp({ config: loadConfig(home, opts.configEnv ?? {}), home, secrets: loadSecrets(home), fetch: fakeFetch, run: opts.run });
   const pulls = async (repo = "RPAzevedo/Ontos") => app.request(`/repos/${repo}/pulls`, { headers: LOCAL });
-  return { app, calls, pulls };
+  const act = async (action: "merge" | "close", fields: Record<string, string> = {}, path = "RPAzevedo/Ontos/pulls/7", headers: Record<string, string> = POST) =>
+    app.request(`/repos/${path}/${action}`, { method: "POST", headers, body: new URLSearchParams(fields).toString() });
+  return { app, calls, pulls, act };
 }
 
 describe("repos page", () => {
@@ -54,7 +93,7 @@ describe("repos page", () => {
   });
 
   it("renders open PRs from GitHub, escaping titles", async () => {
-    const { calls, pulls } = setup({ respond: () => Response.json([pull(7, { draft: true, labels: [{ name: "bug" }] }), pull(3)]) });
+    const { calls, pulls } = setup({ respond: () => repoResponse([pull(7, { isDraft: true, labels: { nodes: [{ name: "bug" }] } }), pull(3)]) });
     const res = await pulls();
     expect(res.status).toBe(200);
     const html = await res.text();
@@ -64,8 +103,91 @@ describe("repos page", () => {
     expect(html).toContain(">draft<");
     expect(html).toContain(">bug<");
     expect(html).not.toContain(TOKEN);
-    expect(calls[0]?.url).toBe("https://api.github.com/repos/RPAzevedo/Ontos/pulls?state=open&sort=updated&direction=desc&per_page=100");
-    expect(calls[0]?.auth).toBe(`Bearer ${TOKEN}`);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ url: "https://api.github.com/graphql", method: "POST", auth: `Bearer ${TOKEN}` });
+    expect(calls[0]?.body?.variables).toEqual({ owner: "RPAzevedo", name: "Ontos", first: 100 });
+  });
+
+  it("derives the GraphQL endpoint from api_url, including Enterprise Server", () => {
+    expect(graphqlUrl("https://api.github.com")).toBe("https://api.github.com/graphql");
+    expect(graphqlUrl("https://github.example.com/api/v3")).toBe("https://github.example.com/api/graphql");
+    expect(graphqlUrl("https://github.example.com/api/v3/")).toBe("https://github.example.com/api/graphql");
+  });
+
+  it("shows each PR's CI status, linked to its checks", async () => {
+    const states: [string | null, string][] = [["SUCCESS", "✓ passing"], ["FAILURE", "✗ failing"], ["ERROR", "✗ failing"], ["PENDING", "● pending"], ["EXPECTED", "● pending"], [null, "–"]];
+    for (const [state, label] of states) {
+      const { pulls } = setup({ respond: () => repoResponse([pull(7, rollup(state))]) });
+      const html = await (await pulls()).text();
+      expect(html).toContain(`>${label}</a>`);
+      expect(html).toContain('href="https://github.com/RPAzevedo/Ontos/pull/7/checks"');
+    }
+    const noCommits = setup({ respond: () => repoResponse([pull(7, { commits: { nodes: [] } })]) });
+    expect(await (await noCommits.pulls()).text()).toContain("ci-none");
+  });
+
+  it("still lists PRs when the token can't read CI, showing CI as unknown", async () => {
+    // What GitHub returns for a fine-grained token with Pull requests: read but no Checks or Commit statuses access.
+    const forbidden = (i: number) => ({
+      type: "FORBIDDEN",
+      message: "Resource not accessible by personal access token",
+      path: ["repository", "pullRequests", "nodes", i, "commits", "nodes", 0, "commit", "statusCheckRollup"],
+    });
+    const body = (await repoResponse([pull(7, rollup(null)), pull(3, rollup(null)), pull(2)]).json()) as Record<string, unknown>;
+    const { pulls } = setup({ respond: () => Response.json({ ...body, errors: [forbidden(0), forbidden(1)] }) });
+    const res = await pulls();
+    const html = await res.text();
+    expect(html).not.toContain("Could not load PRs");
+    expect(html.match(/>\? unknown<\/a>/g)).toHaveLength(2);
+    expect(html).toContain("The token can&#39;t read checks or commit statuses");
+    expect(html).toContain(">✓ passing</a>");
+  });
+
+  it("skips PR nodes GitHub nulled out, keeping the rest", async () => {
+    const body = (await repoResponse([null, pull(3)]).json()) as Record<string, unknown>;
+    const { pulls } = setup({ respond: () => Response.json({ ...body, errors: [{ type: "FORBIDDEN", message: "nope", path: ["repository", "pullRequests", "nodes", 0, "commits"] }] }) });
+    const html = await (await pulls()).text();
+    expect(html).toContain("/pulls/3/merge");
+    expect(html).not.toContain("Could not load PRs");
+  });
+
+  it("fails the list only when GitHub returns no repository data", async () => {
+    const { pulls } = setup({ respond: () => Response.json({ data: null, errors: [{ type: "FORBIDDEN", message: `Resource not accessible ${TOKEN}` }] }) });
+    const html = await (await pulls()).text();
+    expect(html).toContain("Could not load PRs: GitHub said: Resource not accessible");
+    expect(html).not.toContain(TOKEN);
+  });
+
+  it("offers only the merge methods the repo allows, preselecting the user's default", async () => {
+    const { pulls } = setup({ respond: () => repoResponse([pull(7)]) });
+    const html = await (await pulls()).text();
+    expect(html).toContain('<option value="squash" selected="">Squash</option>');
+    expect(html).toContain('<option value="merge">Merge commit</option>');
+    expect(html).not.toContain('value="rebase"');
+    expect(html).toContain(`name="sha" value="${SHA}"`);
+    expect(html).toContain('hx-post="/repos/RPAzevedo/Ontos/pulls/7/merge"');
+    expect(html).toContain('hx-post="/repos/RPAzevedo/Ontos/pulls/7/close"');
+    expect(html).toContain("hx-confirm=\"Merge #7 &quot;PR &lt;b&gt;7&lt;/b&gt;&quot; into main?\"");
+    expect(html).toContain("Close #7");
+
+    const single = setup({ respond: () => repoResponse([pull(7)], { mergeCommitAllowed: false, squashMergeAllowed: false, rebaseMergeAllowed: true, viewerDefaultMergeMethod: "MERGE" }) });
+    const singleHtml = await (await single.pulls()).text();
+    expect(singleHtml).not.toContain("<select");
+    expect(singleHtml).toContain('name="method" value="rebase"');
+  });
+
+  it("disables Merge for drafts and conflicting PRs, and explains blocked ones", async () => {
+    const { pulls } = setup({
+      respond: () => repoResponse([pull(1, { isDraft: true }), pull(2, { mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }), pull(3, { mergeStateStatus: "BLOCKED" }), pull(4)]),
+    });
+    const html = await (await pulls()).text();
+    const mergeButton = (n: number) => html.match(new RegExp(`<button[^>]*hx-post="/repos/RPAzevedo/Ontos/pulls/${n}/merge"[^>]*>`))?.[0] ?? "";
+    expect(mergeButton(1)).toContain("disabled");
+    expect(mergeButton(2)).toContain("disabled");
+    expect(mergeButton(3)).not.toContain("disabled");
+    expect(mergeButton(4)).not.toContain("disabled");
+    expect(html).toContain("Has conflicts");
+    expect(html).toContain("Blocked by branch rules");
   });
 
   it("says so when there are no open PRs", async () => {
@@ -73,13 +195,16 @@ describe("repos page", () => {
   });
 
   it("notes when the list is truncated", async () => {
-    const { pulls } = setup({ respond: () => Response.json(Array.from({ length: 100 }, (_, i) => pull(i + 1))) });
+    const { pulls } = setup({ respond: () => repoResponse(Array.from({ length: 100 }, (_, i) => pull(i + 1))) });
     expect(await (await pulls()).text()).toContain("Showing the 100 most recently updated");
   });
 
   it("shows GitHub errors per repo, without the token", async () => {
-    const notFound = setup({ respond: () => new Response("", { status: 404 }) });
+    const notFound = setup({ respond: () => Response.json({ data: { repository: null }, errors: [{ type: "NOT_FOUND", message: "Could not resolve" }] }) });
     expect(await (await notFound.pulls()).text()).toContain("Not found, or the token cannot see it");
+
+    const unauthorized = setup({ respond: () => new Response("", { status: 401 }) });
+    expect(await (await unauthorized.pulls()).text()).toContain("GitHub returned HTTP 401");
 
     const down = setup({ respond: () => { throw new Error(`boom ${TOKEN}`); } });
     const html = await (await down.pulls()).text();
@@ -110,6 +235,78 @@ describe("repos page", () => {
   it("refuses repos that are not watched", async () => {
     const { calls, pulls } = setup();
     expect((await pulls("someone/else")).status).toBe(404);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("merging and closing PRs", () => {
+  it("merges with the chosen method, pinned to the head SHA the page showed", async () => {
+    const { calls, act } = setup({ respond: () => Response.json({ merged: true }) });
+    const res = await act("merge", { method: "squash", sha: SHA });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("Merged #7");
+    expect(calls).toEqual([
+      { url: "https://api.github.com/repos/RPAzevedo/Ontos/pulls/7/merge", method: "PUT", auth: `Bearer ${TOKEN}`, body: { merge_method: "squash", sha: SHA } },
+    ]);
+  });
+
+  it("closes without merging", async () => {
+    const { calls, act } = setup({ respond: () => Response.json({ state: "closed" }) });
+    const res = await act("close");
+    expect(await res.text()).toContain("Closed #7");
+    expect(calls).toEqual([{ url: "https://api.github.com/repos/RPAzevedo/Ontos/pulls/7", method: "PATCH", auth: `Bearer ${TOKEN}`, body: { state: "closed" } }]);
+  });
+
+  it("shows GitHub's refusal in the row's message cell, without the token", async () => {
+    const refused = setup({ respond: () => Response.json({ message: "Required status check \"ci\" is expected." }, { status: 405 }) });
+    const res = await refused.act("merge", { method: "merge", sha: SHA });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("HX-Retarget")).toBe("#pr-msg-RPAzevedo-Ontos-7");
+    expect(res.headers.get("HX-Reswap")).toBe("innerHTML");
+    expect(await res.text()).toContain("GitHub refused: Required status check &quot;ci&quot; is expected.");
+
+    const moved = setup({ respond: () => Response.json({ message: "Head branch was modified" }, { status: 409 }) });
+    expect(await (await moved.act("merge", { method: "merge", sha: SHA })).text()).toContain("The PR changed since this page loaded");
+
+    const forbidden = setup({ respond: () => Response.json({ message: "Resource not accessible" }, { status: 403 }) });
+    expect(await (await forbidden.act("close")).text()).toContain("The token can&#39;t close this PR");
+
+    const down = setup({ respond: () => { throw new Error(`boom ${TOKEN}`); } });
+    const html = await (await down.act("close")).text();
+    expect(html).toContain("Could not reach GitHub");
+    expect(html).not.toContain(TOKEN);
+  });
+
+  it("rejects a bad merge method, SHA or PR number without calling GitHub", async () => {
+    const { calls, act } = setup();
+    expect((await act("merge", { method: "octopus", sha: SHA })).status).toBe(400);
+    expect((await act("merge", { method: "merge", sha: "abc" })).status).toBe(400);
+    expect((await act("merge", { method: "merge" })).status).toBe(400);
+    expect((await act("close", {}, "RPAzevedo/Ontos/pulls/0")).status).toBe(400);
+    expect((await act("close", {}, "RPAzevedo/Ontos/pulls/7x")).status).toBe(400);
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses repos that are not watched", async () => {
+    const { calls, act } = setup();
+    expect((await act("close", {}, "someone/else/pulls/7")).status).toBe(404);
+    expect((await act("merge", { method: "merge", sha: SHA }, "someone/else/pulls/7")).status).toBe(404);
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses cross-site form posts", async () => {
+    const { calls, act } = setup();
+    const evil = { ...POST, origin: "https://evil.example" };
+    expect((await act("close", {}, undefined, evil)).status).toBe(403);
+    expect((await act("close", {}, undefined, { ...evil, "sec-fetch-site": "cross-site" })).status).toBe(403);
+    const { origin: _, ...noOrigin } = POST;
+    expect((await act("close", {}, undefined, noOrigin)).status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it("explains a missing token without calling GitHub", async () => {
+    const { calls, act } = setup({ dotenv: "" });
+    expect(await (await act("close")).text()).toContain("Can&#39;t close. Add GITHUB_TOKEN to .env");
     expect(calls).toEqual([]);
   });
 });

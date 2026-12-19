@@ -53,7 +53,7 @@ github:
 | `studio init [path]` | Creates a data home from `templates/home`. `--force` adds missing files without overwriting. |
 | `studio doctor` | Checks the data home, config, `.env` permissions, git safety, API keys and each watched repo. `--offline` skips network checks. |
 | `studio config` | Prints the merged configuration (never secrets). |
-| `studio serve` | Starts the web UI on localhost. `--port` overrides the port. The Repos page shows each watched repo's open PRs, fetched live from GitHub. |
+| `studio serve` | Starts the web UI on localhost. `--port` overrides the port. The Repos page shows each watched repo's open PRs, fetched live from GitHub, with their CI status, and lets you merge (with any method the repo allows) or close each one. Merging and closing need a token with pull request and contents write access; the `gh` CLI login has it. |
 
 ## Development
 

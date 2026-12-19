@@ -107,3 +107,53 @@ h3 {
   color: var(--pico-muted-color);
   vertical-align: middle;
 }
+
+.ci {
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.ci-success {
+  color: var(--pico-ins-color);
+}
+
+.ci-failure {
+  color: var(--pico-del-color);
+}
+
+.ci-pending {
+  color: #b7791f;
+}
+
+.ci-none,
+.ci-unknown {
+  color: var(--pico-muted-color);
+}
+
+.pull-actions {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  margin: 0;
+
+  & select,
+  & button {
+    width: auto;
+    margin: 0;
+    padding: 0.15rem 0.5rem;
+    font-size: 0.8rem;
+  }
+
+  & select {
+    padding-right: 1.75rem;
+  }
+}
+
+.pull-message {
+  display: block;
+  font-size: 0.75rem;
+}
+
+.pulls tr.done td {
+  font-style: italic;
+}

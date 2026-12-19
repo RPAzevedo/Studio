@@ -1,5 +1,6 @@
 /** @jsxImportSource hono/jsx */
 import type { Config } from "../config/schema.ts";
+import type { CiState, MergeMethod, PullSummary } from "../connectors/github.ts";
 import type { OpenPulls, RepoOverview } from "../services/repos.ts";
 import { Layout } from "./layout.tsx";
 
@@ -66,8 +67,104 @@ export function ReposPage(props: { repos: RepoOverview[]; home: string }) {
   );
 }
 
+const CI_BADGE: Record<CiState, { label: string; title: string }> = {
+  success: { label: "✓ passing", title: "All checks passed" },
+  failure: { label: "✗ failing", title: "At least one check failed" },
+  pending: { label: "● pending", title: "Checks are still running" },
+  none: { label: "–", title: "No checks reported" },
+  unknown: { label: "? unknown", title: "The token can't read checks or commit statuses" },
+};
+
+const MERGE_LABEL: Record<MergeMethod, string> = { merge: "Merge commit", squash: "Squash", rebase: "Rebase" };
+
+/** Why GitHub may refuse a merge, from mergeable and mergeStateStatus. */
+function mergeHint(p: PullSummary): string | undefined {
+  if (p.mergeable === "conflicting") return "Has conflicts";
+  if (p.mergeState === "BEHIND") return "Behind base";
+  if (p.mergeState === "BLOCKED") return "Blocked by branch rules";
+  return undefined;
+}
+
+/** DOM id of a row's message cell. Action errors are swapped into it. */
+export const pullMessageId = (repo: string, number: number) => `pr-msg-${repo.replace(/[^\w-]/g, "-")}-${number}`;
+
+const COLUMN_COUNT = 7;
+
+function PullRow(props: { repo: string; pull: PullSummary; mergeMethods: MergeMethod[]; defaultMergeMethod: MergeMethod }) {
+  const { repo, pull: p, mergeMethods } = props;
+  const base = `/repos/${repo}/pulls/${p.number}`;
+  const hint = mergeHint(p);
+  const ci = CI_BADGE[p.ci];
+  const canMerge = !p.draft && p.mergeable !== "conflicting" && mergeMethods.length > 0;
+  return (
+    <tr class={p.draft ? "draft" : undefined}>
+      <td>{p.number}</td>
+      <td>
+        <a href={p.url}>{p.title}</a>
+        {p.draft && <span class="badge">draft</span>}
+        {p.labels.map((l) => (
+          <span class="badge label">{l}</span>
+        ))}
+      </td>
+      <td>{p.author}</td>
+      <td>
+        <code>{p.base}</code>
+      </td>
+      <td>
+        <a class={`ci ci-${p.ci}`} href={`${p.url}/checks`} title={ci.title}>
+          {ci.label}
+        </a>
+      </td>
+      <td>
+        <time datetime={p.updatedAt}>{p.updatedAt.slice(0, 10)}</time>
+      </td>
+      <td>
+        <form class="pull-actions" hx-target="closest tr" hx-swap="outerHTML">
+          <input type="hidden" name="sha" value={p.headSha} />
+          {mergeMethods.length > 1 && (
+            <select name="method" aria-label="Merge method">
+              {mergeMethods.map((m) => (
+                <option value={m} selected={m === props.defaultMergeMethod}>
+                  {MERGE_LABEL[m]}
+                </option>
+              ))}
+            </select>
+          )}
+          {mergeMethods.length === 1 && <input type="hidden" name="method" value={mergeMethods[0]} />}
+          <button type="button" hx-post={`${base}/merge`} hx-confirm={`Merge #${p.number} "${p.title}" into ${p.base}?`} disabled={!canMerge} title={hint}>
+            Merge
+          </button>
+          <button type="button" class="secondary outline" hx-post={`${base}/close`} hx-confirm={`Close #${p.number} "${p.title}" without merging?`}>
+            Close
+          </button>
+        </form>
+        <small class="pull-message" id={pullMessageId(repo, p.number)}>
+          {hint && <span class="muted">{hint}</span>}
+        </small>
+      </td>
+    </tr>
+  );
+}
+
+/** Replaces a row once its PR is merged or closed. */
+export function PullDoneRow(props: { number: number; action: "merged" | "closed" }) {
+  return (
+    <tr class="done">
+      <td>{props.number}</td>
+      <td colspan={COLUMN_COUNT - 1} class="muted">
+        {props.action === "merged" ? "Merged" : "Closed"} #{props.number}
+      </td>
+    </tr>
+  );
+}
+
+/** An action error, swapped into the row's message cell so the row stays usable. */
+export function PullActionError(props: { reason: string }) {
+  return <span class="error">{props.reason}</span>;
+}
+
 /** The open-PR table for one repo. Served on its own and swapped into ReposPage by htmx. */
-export function PullsFragment(props: { result: Exclude<OpenPulls, { kind: "not-watched" }> }) {
+export function PullsFragment(props: { repo: string; result: Exclude<OpenPulls, { kind: "not-watched" }> }) {
   const { result } = props;
   if (result.kind === "unavailable") return <p class="muted">{result.reason}</p>;
   if (result.kind === "error") return <p class="error">Could not load PRs: {result.reason}</p>;
@@ -81,28 +178,14 @@ export function PullsFragment(props: { result: Exclude<OpenPulls, { kind: "not-w
             <th>Title</th>
             <th>Author</th>
             <th>Base</th>
+            <th>CI</th>
             <th>Updated</th>
+            <th>Actions</th>
           </tr>
         </thead>
         <tbody>
           {result.pulls.map((p) => (
-            <tr class={p.draft ? "draft" : undefined}>
-              <td>{p.number}</td>
-              <td>
-                <a href={p.url}>{p.title}</a>
-                {p.draft && <span class="badge">draft</span>}
-                {p.labels.map((l) => (
-                  <span class="badge label">{l}</span>
-                ))}
-              </td>
-              <td>{p.author}</td>
-              <td>
-                <code>{p.base}</code>
-              </td>
-              <td>
-                <time datetime={p.updatedAt}>{p.updatedAt.slice(0, 10)}</time>
-              </td>
-            </tr>
+            <PullRow repo={props.repo} pull={p} mergeMethods={result.mergeMethods} defaultMergeMethod={result.defaultMergeMethod} />
           ))}
         </tbody>
       </table>
