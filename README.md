@@ -61,7 +61,7 @@ github:
 | `studio init [path]` | Creates a data home from `templates/home`. `--force` adds missing files without overwriting. |
 | `studio doctor` | Checks the data home, config, `.env` permissions, git safety, API keys and each watched repo. `--offline` skips network checks. |
 | `studio config` | Prints the merged configuration (never secrets). |
-| `studio serve` | Starts the web UI on localhost. `--port` overrides the port. The Repos page shows each watched repo's open PRs, fetched live from GitHub, with their CI status, and lets you merge (with any method the repo allows) or close each one. Merging and closing need a token with pull request and contents write access; the `gh` CLI login has it. Conflicting PRs also get **Resolve with Claude** (see below). |
+| `studio serve` | Starts the web UI on localhost. `--port` overrides the port. The Repos page shows each watched repo's open PRs, fetched live from GitHub, with their CI status, and lets you merge (with any method the repo allows) or close each one. A **Merged & closed** tab per repo shows its 20 most recently closed PRs instead. Under each PR, a folded list shows its Resolve with Claude runs; each run unfolds into its full record. Merging and closing need a token with pull request and contents write access; the `gh` CLI login has it. Conflicting PRs also get **Resolve with Claude** (see below). |
 
 ## Resolve with Claude
 
@@ -76,7 +76,7 @@ On the Repos page, a PR with conflicts has a **Resolve with Claude** button. It:
 4. Checks the rebase finished, nothing is left uncommitted (including new files Claude didn't stage), no conflict markers remain and `.git/config` is unchanged. Then it runs the optional `verify_command` and checks again that it left the commit, tracked files and `.git/config` alone.
 5. Force-pushes the rebased branch with `--force-with-lease` on the commit the page showed, so commits pushed in the meantime are never overwritten.
 
-The row shows progress and the result. Each run is logged in `<data home>/runs/resolve-conflicts/<owner>__<name>/pr-<n>/`, including Claude's summary and cost. It needs the `claude` CLI installed and logged in (`studio doctor` checks both), and a GitHub token with contents write access. Settings:
+The row shows progress and the result. Each run is logged in `<data home>/runs/resolve-conflicts/<owner>__<name>/pr-<n>/`, including Claude's summary and cost. The **Runs** page lists every run, newest first, with today's Claude spend. Each run has its own page with the step log, Claude's summary for each conflicting commit, and the verify_command output. It needs the `claude` CLI installed and logged in (`studio doctor` checks both), and a GitHub token with contents write access. Settings:
 
 ```yaml
 # config/claude.yaml

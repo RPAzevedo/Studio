@@ -1,9 +1,10 @@
 /** @jsxImportSource hono/jsx */
 import type { Config } from "../config/schema.ts";
 import type { CiState, MergeMethod, PullSummary } from "../connectors/github.ts";
-import type { ResolveRun } from "../services/conflicts.ts";
-import type { OpenPulls, RepoOverview } from "../services/repos.ts";
+import type { ResolveRun, RunDetail } from "../services/conflicts.ts";
+import type { ClosedPulls, OpenPulls, RepoOverview } from "../services/repos.ts";
 import { Layout } from "./layout.tsx";
+import { PullRunsRow, runHref } from "./runs.tsx";
 
 /** Board columns, in lifecycle order. They match review_status values on PR records. */
 export const BOARD_COLUMNS = [
@@ -45,7 +46,7 @@ export function ReposPage(props: { repos: RepoOverview[]; home: string }) {
       <hgroup>
         <h1>Watched repos</h1>
         <p>
-          From <code>{props.home}/config/pr-review.yaml</code>. Open PRs are fetched live from GitHub.
+          From <code>{props.home}/config/pr-review.yaml</code>. PRs are fetched live from GitHub; each one lists its Resolve with Claude runs.
         </p>
       </hgroup>
       {props.repos.length === 0 && <p class="muted">No repos listed yet.</p>}
@@ -59,7 +60,7 @@ export function ReposPage(props: { repos: RepoOverview[]; home: string }) {
               Skills: {r.skills.join(", ") || "none"} · Directions file: {r.directionsFile ?? "none"}
             </small>
           </header>
-          <div hx-get={`/repos/${r.repo}/pulls`} hx-trigger="load" hx-swap="innerHTML">
+          <div data-pulls hx-get={`/repos/${r.repo}/pulls`} hx-trigger="load" hx-swap="innerHTML">
             <p aria-busy="true">Loading open PRs…</p>
           </div>
         </article>
@@ -191,7 +192,11 @@ export function PullActionError(props: { reason: string }) {
  */
 export function ResolveStatus(props: { repo: string; number: number; run: ResolveRun }) {
   const { run } = props;
-  const record = <code title="Run record">{run.recordPath}</code>;
+  const record = (
+    <a href={runHref(props.repo, props.number, run.id)} title={run.recordPath}>
+      View run
+    </a>
+  );
   if (run.status === "running") {
     return (
       <span class="resolve-status" aria-busy="true" hx-get={`/repos/${props.repo}/pulls/${props.number}/resolve`} hx-trigger="every 3s" hx-target="this" hx-swap="outerHTML">
@@ -202,23 +207,61 @@ export function ResolveStatus(props: { repo: string; number: number; run: Resolv
   if (run.status === "pushed") {
     return (
       <span class="resolve-status">
-        <span class="ok">Resolved and pushed {run.newSha?.slice(0, 7)}.</span> Refresh to see the new state. <details><summary>Run record</summary>{record}</details>
+        <span class="ok">Resolved and pushed {run.newSha?.slice(0, 7)}.</span> Refresh to see the new state. {record}
       </span>
     );
   }
   const reason = run.status === "interrupted" ? "Studio stopped before the run finished. Nothing was pushed." : run.error;
   return (
     <span class="resolve-status">
-      <span class="error">{reason}</span> <details><summary>Run record</summary>{record}</details>
+      <span class="error">{reason}</span> {record}
     </span>
   );
 }
 
-/** The open-PR table for one repo. Served on its own and swapped into ReposPage by htmx. */
-export function PullsFragment(props: { repo: string; result: Exclude<OpenPulls, { kind: "not-watched" }> }) {
+export type PullState = "open" | "closed";
+
+/** The "Open" / "Merged & closed" switch at the top of a repo's PR section. Each tab reloads the section. */
+function PullTabs(props: { repo: string; active: PullState }) {
+  const tab = (state: PullState, label: string) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={props.active === state ? "true" : "false"}
+      class={props.active === state ? undefined : "secondary outline"}
+      hx-get={`/repos/${props.repo}/pulls${state === "closed" ? "?state=closed" : ""}`}
+      hx-target="closest [data-pulls]"
+      hx-swap="innerHTML"
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div class="pull-tabs" role="tablist">
+      {tab("open", "Open")}
+      {tab("closed", "Merged & closed")}
+    </div>
+  );
+}
+
+/** Why a PR list couldn't load, under the tabs. */
+function PullsFailure(props: { result: { kind: "unavailable" | "error"; reason: string } }) {
+  return props.result.kind === "unavailable" ? <p class="muted">{props.result.reason}</p> : <p class="error">Could not load PRs: {props.result.reason}</p>;
+}
+
+/** The open-PR table for one repo, each PR followed by its folded resolve runs. Served on its own and swapped into ReposPage by htmx. */
+export function PullsFragment(props: { repo: string; result: Exclude<OpenPulls, { kind: "not-watched" }>; runs: Map<number, RunDetail[]> }) {
+  return (
+    <>
+      <PullTabs repo={props.repo} active="open" />
+      <OpenPullsTable {...props} />
+    </>
+  );
+}
+
+function OpenPullsTable(props: { repo: string; result: Exclude<OpenPulls, { kind: "not-watched" }>; runs: Map<number, RunDetail[]> }) {
   const { result } = props;
-  if (result.kind === "unavailable") return <p class="muted">{result.reason}</p>;
-  if (result.kind === "error") return <p class="error">Could not load PRs: {result.reason}</p>;
+  if (result.kind !== "ok") return <PullsFailure result={result} />;
   if (result.pulls.length === 0) return <p class="muted">No open PRs</p>;
   return (
     <>
@@ -236,11 +279,75 @@ export function PullsFragment(props: { repo: string; result: Exclude<OpenPulls, 
         </thead>
         <tbody>
           {result.pulls.map((p) => (
-            <PullRow repo={props.repo} pull={p} mergeMethods={result.mergeMethods} defaultMergeMethod={result.defaultMergeMethod} />
+            <>
+              <PullRow repo={props.repo} pull={p} mergeMethods={result.mergeMethods} defaultMergeMethod={result.defaultMergeMethod} />
+              <PullRunsRow repo={props.repo} number={p.number} runs={props.runs.get(p.number) ?? []} columns={COLUMN_COUNT} />
+            </>
           ))}
         </tbody>
       </table>
       {result.truncated && <p class="muted">Showing the {result.pulls.length} most recently updated.</p>}
+    </>
+  );
+}
+
+const CLOSED_COLUMN_COUNT = 6;
+
+/** The most recently merged or closed PRs of one repo, read-only, each followed by its folded resolve runs. */
+export function ClosedPullsFragment(props: { repo: string; result: Exclude<ClosedPulls, { kind: "not-watched" }>; runs: Map<number, RunDetail[]> }) {
+  const { result } = props;
+  if (result.kind !== "ok" || result.pulls.length === 0) {
+    return (
+      <>
+        <PullTabs repo={props.repo} active="closed" />
+        {result.kind === "ok" ? <p class="muted">No merged or closed PRs</p> : <PullsFailure result={result} />}
+      </>
+    );
+  }
+  return (
+    <>
+      <PullTabs repo={props.repo} active="closed" />
+      <table class="pulls closed">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Title</th>
+            <th>Author</th>
+            <th>Base</th>
+            <th>State</th>
+            <th>Closed</th>
+          </tr>
+        </thead>
+        <tbody>
+          {result.pulls.map((p) => (
+            <>
+              <tr>
+                <td>{p.number}</td>
+                <td>
+                  <a href={p.url}>{p.title}</a>
+                  {p.labels.map((l) => (
+                    <span class="badge label">{l}</span>
+                  ))}
+                </td>
+                <td>{p.author}</td>
+                <td>
+                  <code>{p.base}</code>
+                </td>
+                <td>
+                  <span class={`badge pull-${p.state}`}>{p.state}</span>
+                </td>
+                <td>
+                  <time datetime={p.closedAt}>{p.closedAt.slice(0, 10)}</time>
+                </td>
+              </tr>
+              <PullRunsRow repo={props.repo} number={p.number} runs={props.runs.get(p.number) ?? []} columns={CLOSED_COLUMN_COUNT} />
+            </>
+          ))}
+        </tbody>
+      </table>
+      <p class="muted" title="GitHub can't sort PRs by close time, so these come from the 100 most recently updated merged or closed PRs.">
+        The {result.pulls.length} most recently closed, newest first.
+      </p>
     </>
   );
 }
