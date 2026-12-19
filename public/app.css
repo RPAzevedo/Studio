@@ -1,0 +1,52 @@
+/* Studio styles. Pico CSS provides the base; this file adds layout and the board. */
+
+:root {
+  --studio-gap: 1rem;
+  --studio-column-min: 13rem;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+  padding-block: 0.75rem;
+  border-bottom: 1px solid var(--pico-muted-border-color);
+  margin-bottom: 1.5rem;
+
+  & nav {
+    display: flex;
+    gap: 1.25rem;
+  }
+}
+
+.board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--studio-column-min), 1fr));
+  gap: var(--studio-gap);
+  align-items: start;
+}
+
+.column {
+  margin: 0;
+  min-height: 12rem;
+
+  & header {
+    display: flex;
+    justify-content: space-between;
+    font-weight: 600;
+  }
+
+  & .count {
+    color: var(--pico-muted-color);
+    font-weight: 400;
+  }
+
+  & .empty {
+    color: var(--pico-muted-color);
+    font-size: 0.9rem;
+  }
+
+  &[data-status="awaiting-you"] {
+    border: 2px solid var(--pico-primary);
+  }
+}

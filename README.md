@@ -1,0 +1,58 @@
+# Studio
+
+A local web app that keeps its data in Markdown files, its settings in YAML and its secrets in `.env`, and uses Claude to review pull requests. It grows by adding connectors and skills.
+
+Architecture: [Studio architecture](https://claude.ai/artifact/ACgA9USw6Yd6cS8YqhNFqQ)
+
+## Two folders
+
+| Folder | What lives there |
+| --- | --- |
+| `~/Code/Apps/Studio` | This repo: code, templates, defaults. Nothing is written here at runtime. |
+| `~/Data/Studio` | Your data home: `config/*.yaml`, `.env`, `skills/`, `data/` records, `runs/`, caches. It has its own git repo. |
+
+Studio finds the data home from `--home`, then `STUDIO_HOME`, then `~/.config/studio/home`, then `~/Data/Studio`.
+
+## Getting started
+
+Requires Node.js 22.12 or later (24 recommended) and pnpm.
+
+```sh
+cd ~/Code/Apps/Studio
+pnpm install
+ln -s "$PWD/bin/studio" ~/.local/bin/studio     # optional: any folder on your PATH
+
+studio init ~/Data/Studio      # creates the data home, its git repo and the pointer file
+open -e ~/Data/Studio/.env     # add ANTHROPIC_API_KEY and GITHUB_TOKEN
+studio doctor                  # checks config, secrets, Claude and GitHub access
+studio serve                   # http://127.0.0.1:4800
+```
+
+Without the symlink, run commands as `pnpm studio <command>`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `studio init [path]` | Creates a data home from `templates/home`. `--force` adds missing files without overwriting. |
+| `studio doctor` | Checks the data home, config, `.env` permissions, git safety, API keys and each watched repo. `--offline` skips network checks. |
+| `studio config` | Prints the merged configuration (never secrets). |
+| `studio serve` | Starts the web UI on localhost. `--port` overrides the port. |
+
+## Development
+
+```sh
+pnpm dev         # server with reload
+pnpm test        # vitest
+pnpm typecheck   # tsc --noEmit
+```
+
+Configuration layers, lowest to highest: `config/defaults.yaml`, `<data home>/config/*.yaml`, then environment variables such as `STUDIO__APP__SERVER__PORT=4801`.
+
+## Roadmap
+
+1. **Foundations** (this commit): data home resolution, config and secrets, `init`, `doctor`, the web shell.
+2. Markdown store: records, schemas, atomic writes, locks, index.
+3. GitHub connector, PR sync and the board.
+4. Claude reviews, skills, backfill test mode.
+5. Posting reviews to GitHub.

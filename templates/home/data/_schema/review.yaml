@@ -1,0 +1,11 @@
+type: review
+folder: "prs/{pr.repo|owner__name}/{pr.number}/reviews"
+filename: "{created:YYYY-MM-DD-HHmm}-{head_sha|short}.md"
+fields:
+  pr:        { type: ref, to: pr, required: true }
+  head_sha:  { type: string, required: true }
+  model:     { type: string }
+  skills:    { type: list, of: string }
+  verdict:   { type: enum, values: [approve, comment, request-changes] }
+  cost_usd:  { type: number }
+  status:    { type: enum, values: [draft, posted, dismissed], default: draft }

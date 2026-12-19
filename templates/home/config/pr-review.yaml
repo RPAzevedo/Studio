@@ -1,0 +1,27 @@
+# Which repos Studio reviews, and how.
+defaults:
+  skills: [code-review-core]
+  directions: |
+    Focus on correctness, security and missing tests.
+    Ignore formatting; the linter covers it.
+  model: default
+  max_changed_files: 60
+  budget_usd_per_review: 0.40
+  skip: { drafts: true, authors: ["dependabot[bot]"], labels: [no-ai-review] }
+  post_mode: manual          # manual | auto_comment
+
+repos:
+  - repo: RPAzevedo/Ontos
+    directions_file: CLAUDE.md          # used when the file exists
+  - repo: RPAzevedo/Gammy
+    directions_file: CLAUDE.md
+    directions: |
+      Gammy gives students instant AI feedback on GAMSAT Section 2 essays.
+      Flag anything that could expose student essays or personal data,
+      and any change to prompts or marking logic that lacks tests.
+
+# Test mode: review PRs that are already approved or merged. Never posts to GitHub.
+backfill:
+  include: [merged, approved]
+  since: 2026-09-01
+  limit_per_repo: 10

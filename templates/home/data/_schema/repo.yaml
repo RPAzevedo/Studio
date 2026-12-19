@@ -1,0 +1,9 @@
+type: repo
+folder: repos
+filename: "{owner}__{name}.md"
+fields:
+  repo:        { type: string, required: true }   # owner/name
+  private:     { type: boolean }
+  default_branch: { type: string }
+  last_sync:   { type: datetime }
+  paused:      { type: boolean, default: false }

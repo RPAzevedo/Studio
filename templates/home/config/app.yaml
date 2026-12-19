@@ -1,0 +1,4 @@
+# Web server and app behaviour. See config/defaults.yaml in the code repo for every option.
+server:
+  host: 127.0.0.1   # Studio refuses to listen anywhere else
+  port: 4800

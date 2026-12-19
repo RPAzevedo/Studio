@@ -1,0 +1,72 @@
+import { serve } from "@hono/node-server";
+import { Command } from "commander";
+import { stringify } from "yaml";
+import { resolveHome } from "../config/home.ts";
+import { ConfigError, loadConfig } from "../config/load.ts";
+import { readMarker } from "../core/marker.ts";
+import { createApp } from "../server/app.tsx";
+import { formatChecks, runDoctor } from "./doctor.ts";
+import { initHome } from "./init.ts";
+
+const program = new Command()
+  .name("studio")
+  .description("Local, Markdown-backed workbench that reviews PRs with Claude")
+  .option("--home <path>", "data home (overrides STUDIO_HOME and the pointer file)");
+
+const homeFlag = () => program.opts<{ home?: string }>().home;
+
+program
+  .command("init")
+  .argument("[path]", "where to create the data home (default: ~/Data/Studio)")
+  .description("create a data home from the built-in template")
+  .option("--force", "add missing files to an existing folder")
+  .option("--no-pointer", "do not write ~/.config/studio/home")
+  .option("--no-git", "do not run git init in the data home")
+  .action((path: string | undefined, opts: { force?: boolean; pointer: boolean; git: boolean }) => {
+    const home = resolveHome({ flag: path ?? homeFlag() }).path;
+    const result = initHome(home, opts);
+    console.log(`Created data home at ${result.home}`);
+    if (result.pointerFile) console.log(`Pointer file: ${result.pointerFile}`);
+    if (result.git) console.log("Initialised a git repo in the data home");
+    console.log(`\nNext:\n  1. Add your keys to ${home}/.env\n  2. Run: studio doctor`);
+  });
+
+program
+  .command("doctor")
+  .description("check the data home, configuration, secrets and API access")
+  .option("--offline", "skip checks that call the Claude and GitHub APIs")
+  .action(async (opts: { offline?: boolean }) => {
+    const checks = await runDoctor(resolveHome({ flag: homeFlag() }), opts);
+    console.log(formatChecks(checks));
+    if (checks.some((c) => c.status === "fail")) process.exitCode = 1;
+  });
+
+program
+  .command("config")
+  .description("print the merged configuration (secrets are never included)")
+  .action(() => {
+    const home = resolveHome({ flag: homeFlag() });
+    console.log(`# data home: ${home.path} (from ${home.source})`);
+    console.log(stringify(loadConfig(home.path)));
+  });
+
+program
+  .command("serve")
+  .description("start the web UI on localhost")
+  .option("--port <port>", "port to listen on", (v) => Number.parseInt(v, 10))
+  .action((opts: { port?: number }) => {
+    const home = resolveHome({ flag: homeFlag() }).path;
+    if (!readMarker(home)) throw new Error(`${home} is not a Studio data home. Run: studio init ${home}`);
+    const env = opts.port ? { ...process.env, STUDIO__APP__SERVER__PORT: String(opts.port) } : process.env;
+    const config = loadConfig(home, env);
+    const { host, port } = config.app.server;
+    if (host !== "127.0.0.1" && host !== "localhost") throw new Error(`Refusing to listen on ${host}; Studio is local-only.`);
+    serve({ fetch: createApp({ config, home }).fetch, hostname: host, port }, () => {
+      console.log(`Studio is running at http://${host}:${port}  (data: ${home})`);
+    });
+  });
+
+program.parseAsync().catch((err: unknown) => {
+  console.error(err instanceof ConfigError || err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

@@ -1,0 +1,11 @@
+# Scheduled jobs. `studio cron sync` writes these into your crontab (coming in roadmap phase 3).
+timezone: Australia/Perth   # used for catch-up checks and the UI
+jobs:
+  - name: github.sync-prs
+    schedule: "*/10 * * * *"
+    enabled: false          # turn on once phase 3 lands
+    run: { builtin: github.sync-prs }
+  - name: pr-review
+    schedule: "*/15 8-20 * * *"
+    enabled: false          # turn on once phase 4 lands
+    run: { action: pr-review }

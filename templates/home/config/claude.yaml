@@ -1,0 +1,11 @@
+# Claude models and spending limits.
+api_key_env: ANTHROPIC_API_KEY   # name of the secret in .env, not its value
+models:
+  default: claude-sonnet-5-5
+  fast: claude-haiku-5-5
+  deep: claude-opus-5-5
+budgets:
+  per_run_usd: 0.50
+  per_day_usd: 5.00
+approval:
+  default: propose   # propose | auto_apply

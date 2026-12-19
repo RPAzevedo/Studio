@@ -1,0 +1,48 @@
+# Built-in defaults. Each top-level key matches a file in <data home>/config/.
+# Values in the data home override these. Never put secrets here.
+
+app:
+  server:
+    host: 127.0.0.1
+    port: 4800
+  data:
+    git_autocommit: { enabled: false, debounce_seconds: 60 }
+  ui:
+    default_view: board
+  logging:
+    level: info
+
+claude:
+  api_key_env: ANTHROPIC_API_KEY
+  models:
+    default: claude-sonnet-5-5
+    fast: claude-haiku-5-5
+    deep: claude-opus-5-5
+  budgets:
+    per_run_usd: 0.50
+    per_day_usd: 5.00
+  approval:
+    default: propose
+
+connectors:
+  github:
+    enabled: false
+    token_env: GITHUB_TOKEN
+    api_url: https://api.github.com
+  mcp: []
+
+jobs:
+  jobs: []
+
+pr-review:
+  defaults:
+    skills: [code-review-core]
+    model: default
+    max_changed_files: 60
+    budget_usd_per_review: 0.40
+    skip: { drafts: true, authors: [], labels: [no-ai-review] }
+    post_mode: manual
+  repos: []
+  backfill:
+    include: [merged, approved]
+    limit_per_repo: 10

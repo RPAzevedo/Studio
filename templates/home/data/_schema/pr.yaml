@@ -1,0 +1,19 @@
+type: pr
+folder: "prs/{repo|owner__name}/{number}"
+filename: index.md
+fields:
+  repo:              { type: string, required: true }
+  number:            { type: integer, required: true }
+  title:             { type: string, required: true }
+  author:            { type: string }
+  url:               { type: string }
+  base:              { type: string }
+  head_sha:          { type: string }
+  state:             { type: enum, values: [open, merged, closed], default: open }
+  draft:             { type: boolean, default: false }
+  ci:                { type: enum, values: [pending, passing, failing, unknown], default: unknown }
+  review_status:     { type: enum, values: [new, skipped, queued, reviewing, awaiting-you, posted, needs-rereview, done], default: new }
+  origin:            { type: enum, values: [sync, backfill], default: sync }
+  last_reviewed_sha: { type: string }
+  verdict:           { type: enum, values: [approve, comment, request-changes] }
+  findings:          { type: map }   # { blocker: n, major: n, minor: n }

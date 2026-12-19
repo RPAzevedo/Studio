@@ -1,0 +1,8 @@
+# External systems Studio can reach. Secrets are referenced by name from .env.
+github:
+  enabled: true
+  token_env: GITHUB_TOKEN
+  api_url: https://api.github.com   # change for GitHub Enterprise
+
+# MCP servers whose tools Claude may use (allow-listed per server).
+mcp: []
