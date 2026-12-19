@@ -105,14 +105,34 @@ function checkGitSafety(home: string, add: Add) {
   else add("Secrets in git", "ok", ".env is ignored");
 }
 
-/** "Resolve with Claude" needs the Claude Code CLI. Without it only that button fails, so this is a warning. */
+/**
+ * "Resolve with Claude" needs the Claude Code CLI, installed and logged in. Without it only that button fails,
+ * so problems are warnings. `--version` works logged out, so the login is checked separately.
+ */
 async function checkClaudeCli(command: string, run: CommandRunner, add: Add) {
+  let version: string;
   try {
-    const version = (await run(command, ["--version"])).trim().split("\n")[0] ?? "";
-    add("Claude Code CLI", "ok", `${command} ${version.slice(0, 60)}`.trim());
+    version = (await run(command, ["--version"])).trim().split("\n")[0]?.slice(0, 60) ?? "";
   } catch {
     add("Claude Code CLI", "warn", `${command} not found. Install Claude Code and log in to resolve PR conflicts from the Repos page.`);
+    return;
   }
+  // A logged-out CLI prints {"loggedIn": false} but exits 1, which the runner reports as an error carrying stdout.
+  let output: string | undefined;
+  try {
+    output = await run(command, ["auth", "status", "--json"]);
+  } catch (err) {
+    output = (err as { stdout?: string }).stdout;
+  }
+  let status: { loggedIn?: boolean; authMethod?: string } | undefined;
+  try {
+    status = output ? (JSON.parse(output) as typeof status) : undefined;
+  } catch {
+    status = undefined;
+  }
+  if (status?.loggedIn) add("Claude Code CLI", "ok", `${command} ${version}, logged in${status.authMethod ? ` (${status.authMethod})` : ""}`);
+  else if (status) add("Claude Code CLI", "warn", `${command} ${version} is not logged in. Run: ${command} auth login`);
+  else add("Claude Code CLI", "warn", `${command} ${version}: couldn't read its login status (${command} auth status)`);
 }
 
 async function checkAnthropic(doFetch: typeof fetch, key: string, add: Add) {

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:f
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { redact } from "../config/secrets.ts";
-import { type ClaudeCodeRunner, runClaudeCode } from "../connectors/claude-code.ts";
+import { type ClaudeCodeResult, type ClaudeCodeRunner, floorCents, runClaudeCode } from "../connectors/claude-code.ts";
 import { childEnv, type Git, GitError, gitAuth, gitIn, githubRemoteUrl } from "../connectors/git.ts";
 import type { PullBranch } from "../connectors/github.ts";
 import { readRecord, writeRecord } from "../core/records.ts";
@@ -31,6 +31,10 @@ interface RunData {
   error?: string;
   new_sha?: string;
   cost_usd?: number;
+  /** True when a session ended without reporting its cost, so its whole budget was counted. */
+  cost_estimated?: boolean;
+  /** Budget of the Claude session in flight. Cleared when its cost is recorded; left behind if Studio stops mid-session. */
+  reserved_usd?: number;
   started: string;
   finished?: string;
 }
@@ -68,6 +72,9 @@ const SHA_RE = /^[0-9a-f]{40}$/;
  * Only the git subcommands resolving needs (Studio runs `git rebase --continue` itself): generic `git` would allow `git -c …` and `git config alias.x '!cmd'`,
  * i.e. any command. .git/ is off limits so Claude can't change the config Studio's own git calls read.
  */
+/** The only built-in tools Claude's session has. Each Bash call must still match CLAUDE_ALLOWED_TOOLS. */
+export const CLAUDE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
+
 export const CLAUDE_ALLOWED_TOOLS = [
   "Read",
   "Edit",
@@ -154,6 +161,13 @@ class RunLog {
 
   set(fields: Partial<RunData>) {
     Object.assign(this.data, fields);
+    this.save();
+  }
+
+  /** Adds a line to the log without changing the step the UI shows. */
+  note(text: string) {
+    this.lines.push(`- ${new Date().toISOString()} ${this.clean(text)}`);
+    this.save();
   }
 
   step(step: string) {
@@ -283,17 +297,21 @@ async function rebaseAndPush(log: RunLog, repo: string, number: number, sha: str
   if (remoteHead !== sha) throw new RunError("The PR changed since this page loaded. Refresh and try again.");
   await git.run(["checkout", "--force", "-B", branch, `refs/remotes/origin/${branch}`]);
   await git.run(["clean", "-fd"]);
+  // The config Studio's own git calls (including the credentialed push) will read. Rechecked after Claude and before pushing.
+  const gitConfig = readGitConfig(dir);
 
   log.step(`Rebasing onto ${base}`);
   if (!(await git.ok(["rebase", baseRef]))) {
     if (!(await rebaseInProgress(git))) throw new RunError(`git couldn't start the rebase onto ${base}`);
-    await resolveWithClaude(log, git, { repo, branch, base, dir }, deps);
+    await resolveWithClaude(log, git, { repo, branch, base, dir, gitConfig }, deps);
   }
 
   log.step("Checking the result");
   if (await rebaseInProgress(git)) throw new RunError("The rebase didn't finish. Nothing was pushed.");
   if (!(await git.ok(["merge-base", "--is-ancestor", baseRef, "HEAD"]))) throw new RunError(`The branch isn't on top of ${base}. Nothing was pushed.`);
-  if ((await git.run(["status", "--porcelain", "--untracked-files=no"])).trim()) throw new RunError("Claude left uncommitted changes. Nothing was pushed.");
+  // Untracked files count: a new file Claude wrote but didn't stage would otherwise be silently left out of the push.
+  const leftover = (await git.run(["status", "--porcelain"])).trim();
+  if (leftover) throw new RunError(`Claude left uncommitted changes (${leftover.split("\n").map((l) => l.slice(3)).join(", ")}). Nothing was pushed.`);
   const marked = await conflictMarkers(git, baseRef);
   if (marked.length) throw new RunError(`Conflict markers remain in ${marked.join(", ")}. Nothing was pushed.`);
   const newSha = (await git.run(["rev-parse", "HEAD"])).trim();
@@ -305,6 +323,11 @@ async function rebaseAndPush(log: RunLog, repo: string, number: number, sha: str
     const out = await runVerify(verify, dir, timeoutMs);
     log.section("verify_command output", `\`\`\`\n${out.output}\n\`\`\``);
     if (!out.ok) throw new RunError(`verify_command failed. Nothing was pushed. See ${log.path}`);
+    // verify_command runs the repo's own code, so check it left the commit, tracked files and git config alone.
+    // (Untracked files, such as build output, are never pushed.)
+    if (readGitConfig(dir) !== gitConfig) throw new RunError("verify_command changed the checkout's git config. Nothing was pushed.");
+    if ((await git.run(["rev-parse", "HEAD"])).trim() !== newSha) throw new RunError("verify_command moved HEAD. Nothing was pushed.");
+    if ((await git.run(["status", "--porcelain", "--untracked-files=no"])).trim()) throw new RunError("verify_command changed tracked files, so the tests didn't run against what would be pushed. Nothing was pushed.");
   }
 
   log.step("Pushing");
@@ -325,27 +348,52 @@ const MAX_CLAUDE_ROUNDS = 20;
  * Claude resolves the conflicts of the commit the rebase stopped on; Studio continues the rebase,
  * and calls Claude again for the next conflicting commit, until the rebase is done.
  */
-async function resolveWithClaude(log: RunLog, git: Git, ctx: { repo: string; branch: string; base: string; dir: string }, deps: ResolveDeps) {
+async function resolveWithClaude(log: RunLog, git: Git, ctx: { repo: string; branch: string; base: string; dir: string; gitConfig: string }, deps: ResolveDeps) {
   const { config } = deps;
+  const { per_run_usd: perRun, per_day_usd: perDay } = config.claude.budgets;
   let cost = 0;
   for (let round = 1; await rebaseInProgress(git); round++) {
     if (round > MAX_CLAUDE_ROUNDS) throw new RunError(`Still conflicting after ${MAX_CLAUDE_ROUNDS} commits. Nothing was pushed.`);
     const context = await conflictContext(git, `refs/remotes/origin/${ctx.base}`);
     const commit = context.commit.split("\n")[0] ?? "";
+
+    // From reading the day's spend to reserving this session's budget nothing awaits, so concurrent runs
+    // always see each other's reservations and can't both claim the same money.
+    const runLeft = perRun - cost;
+    const dayLeft = perDay - spentToday(deps.home, log.path) - cost - reservedElsewhere(deps.home, log.path);
+    const budget = floorCents(Math.min(runLeft, dayLeft));
+    if (budget < MIN_SESSION_BUDGET_USD) {
+      const which = runLeft <= dayLeft ? `the per-run limit of $${perRun.toFixed(2)}` : `today's limit of $${perDay.toFixed(2)}`;
+      throw new RunError(`Claude budget reached (${which}, claude.budgets in claude.yaml). Nothing was pushed.`);
+    }
+    reservations.set(log.path, { home: deps.home, usd: budget });
+    // Also in the record, so the reservation still counts if Studio stops before the session reports its cost.
+    log.set({ reserved_usd: budget });
+
     log.step(`Claude is resolving the conflicts${commit ? ` in ${commit}` : ""}`);
-    const configBefore = readGitConfig(ctx.dir);
-    const result = await (deps.runClaude ?? runClaudeCode)({
-      command: config.claude.cli.command,
-      cwd: ctx.dir,
-      prompt: claudePrompt(ctx.repo, ctx.branch, ctx.base, context),
-      model: config.claude.models.default,
-      allowedTools: CLAUDE_ALLOWED_TOOLS,
-      disallowedTools: CLAUDE_DISALLOWED_TOOLS,
-      timeoutMs: config.claude.cli.timeout_seconds * 1000,
-    });
-    if (readGitConfig(ctx.dir) !== configBefore) throw new RunError("The checkout's git config changed while Claude worked. Nothing was pushed.");
-    cost += result.costUsd ?? 0;
-    log.set({ cost_usd: Math.round(cost * 10_000) / 10_000 });
+    let result: ClaudeCodeResult | undefined;
+    try {
+      result = await (deps.runClaude ?? runClaudeCode)({
+        command: config.claude.cli.command,
+        cwd: ctx.dir,
+        prompt: claudePrompt(ctx.repo, ctx.branch, ctx.base, context),
+        model: config.claude.models.default,
+        tools: CLAUDE_TOOLS,
+        allowedTools: CLAUDE_ALLOWED_TOOLS,
+        disallowedTools: CLAUDE_DISALLOWED_TOOLS,
+        maxBudgetUsd: budget,
+        timeoutMs: config.claude.cli.timeout_seconds * 1000,
+      });
+    } finally {
+      // Swap the reservation for the actual cost in the same tick. A session that ended without reporting
+      // its cost (timeout, crash) may still have spent money, so its whole budget is counted.
+      reservations.delete(log.path);
+      const known = result?.costUsd;
+      cost += known ?? budget;
+      log.set({ cost_usd: Math.round(cost * 10_000) / 10_000, reserved_usd: undefined, ...(known === undefined ? { cost_estimated: true } : {}) });
+      if (known === undefined) log.note(`Claude's session didn't report its cost; counting its full budget of $${budget.toFixed(2)}`);
+    }
+    if (readGitConfig(ctx.dir) !== ctx.gitConfig) throw new RunError("The checkout's git config changed while Claude worked. Nothing was pushed.");
     if (!result.ok) throw new RunError(`${result.reason}. Nothing was pushed.`);
     log.section(commit ? `Claude's summary: ${commit}` : "Claude's summary", result.summary || "(none)");
 
@@ -357,6 +405,42 @@ async function resolveWithClaude(log: RunLog, git: Git, ctx: { repo: string; bra
       throw new RunError("git couldn't continue the rebase. Nothing was pushed.");
     }
   }
+}
+
+/**
+ * Budgets of Claude sessions in flight, by run record. They count against the day until the session's
+ * actual cost is written to its record. (Only `studio serve` starts runs, so one process holds them all.)
+ */
+const reservations = new Map<string, { home: string; usd: number }>();
+
+function reservedElsewhere(home: string, exclude: string): number {
+  let total = 0;
+  for (const [path, r] of reservations) if (r.home === home && path !== exclude) total += r.usd;
+  return total;
+}
+
+/** Below this, a session can't do useful work, so the run stops instead of starting one. */
+const MIN_SESSION_BUDGET_USD = 0.01;
+
+/**
+ * What resolve runs other than `exclude` spent on Claude today (local time), from their records.
+ * A reservation left in a record whose session isn't running here (Studio stopped mid-session) counts in full,
+ * since that session may have spent it.
+ */
+function spentToday(home: string, exclude: string): number {
+  const root = join(home, "runs", "resolve-conflicts");
+  if (!existsSync(root)) return 0;
+  const today = new Date().toDateString();
+  let total = 0;
+  for (const rel of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+    const path = join(root, rel);
+    if (!rel.endsWith(".md") || path === exclude) continue;
+    const data = readRecord<Partial<RunData>>(path)?.data;
+    if (!data?.started || new Date(data.started).toDateString() !== today) continue;
+    if (typeof data.cost_usd === "number") total += data.cost_usd;
+    if (typeof data.reserved_usd === "number" && !reservations.has(path)) total += data.reserved_usd;
+  }
+  return total;
 }
 
 const readGitConfig = (dir: string) => readFileSync(join(dir, ".git", "config"), "utf8");
