@@ -27,6 +27,7 @@ claude:
 connectors:
   github:
     enabled: false
+    token_from: env
     token_env: GITHUB_TOKEN
     api_url: https://api.github.com
   mcp: []

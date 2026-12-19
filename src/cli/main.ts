@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { stringify } from "yaml";
 import { resolveHome } from "../config/home.ts";
 import { ConfigError, loadConfig } from "../config/load.ts";
+import { loadSecrets } from "../config/secrets.ts";
 import { readMarker } from "../core/marker.ts";
 import { createApp } from "../server/app.tsx";
 import { formatChecks, runDoctor } from "./doctor.ts";
@@ -61,7 +62,7 @@ program
     const config = loadConfig(home, env);
     const { host, port } = config.app.server;
     if (host !== "127.0.0.1" && host !== "localhost") throw new Error(`Refusing to listen on ${host}; Studio is local-only.`);
-    serve({ fetch: createApp({ config, home }).fetch, hostname: host, port }, () => {
+    serve({ fetch: createApp({ config, home, secrets: loadSecrets(home) }).fetch, hostname: host, port }, () => {
       console.log(`Studio is running at http://${host}:${port}  (data: ${home})`);
     });
   });

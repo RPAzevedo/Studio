@@ -4,9 +4,11 @@ import { join } from "node:path";
 import type { ResolvedHome } from "../config/home.ts";
 import { ConfigError, loadConfig } from "../config/load.ts";
 import type { Config } from "../config/schema.ts";
-import { envFilePath, envFileTooOpen, loadSecrets, type Secrets } from "../config/secrets.ts";
+import { envFilePath, envFileTooOpen, loadSecrets } from "../config/secrets.ts";
+import { connectGitHub, type GitHubClient, type GitHubDeps } from "../connectors/github.ts";
 import { readMarker } from "../core/marker.ts";
 import { SCHEMA_VERSION } from "../core/version.ts";
+import { repoOverviews } from "../services/repos.ts";
 
 export type CheckStatus = "ok" | "warn" | "fail" | "skip";
 
@@ -16,9 +18,8 @@ export interface Check {
   detail: string;
 }
 
-export interface DoctorOptions {
+export interface DoctorOptions extends GitHubDeps {
   offline?: boolean;
-  fetch?: typeof fetch;
 }
 
 /** Runs every health check against a data home. Never throws; failures become checks. */
@@ -59,10 +60,15 @@ export async function runDoctor(resolved: ResolvedHome, opts: DoctorOptions = {}
   const claudeKey = secrets[config.claude.api_key_env];
   add("Claude API key", claudeKey ? "ok" : "fail", claudeKey ? `${config.claude.api_key_env} is set` : `Add ${config.claude.api_key_env} to .env`);
 
-  const gh = config.connectors.github;
-  const ghToken = gh.enabled ? secrets[gh.token_env] : undefined;
-  if (gh.enabled) add("GitHub token", ghToken ? "ok" : "fail", ghToken ? `${gh.token_env} is set` : `Add ${gh.token_env} to .env`);
-  else add("GitHub connector", "skip", "Disabled in config/connectors.yaml");
+  let github: GitHubClient | undefined;
+  if (config.connectors.github.enabled) {
+    const conn = await connectGitHub(config.connectors.github, secrets, opts);
+    if ("problem" in conn) add("GitHub token", "fail", conn.problem);
+    else {
+      github = conn;
+      add("GitHub token", "ok", `From ${conn.tokenSource}`);
+    }
+  } else add("GitHub connector", "skip", "Disabled in config/connectors.yaml");
 
   if (opts.offline) {
     add("Network checks", "skip", "Skipped (--offline)");
@@ -71,7 +77,7 @@ export async function runDoctor(resolved: ResolvedHome, opts: DoctorOptions = {}
 
   const doFetch = opts.fetch ?? fetch;
   if (claudeKey) await checkAnthropic(doFetch, claudeKey, add);
-  if (gh.enabled && ghToken) await checkGitHub(doFetch, config, secrets, add);
+  if (github) await checkGitHub(github, config, add);
 
   return checks;
 }
@@ -108,34 +114,20 @@ async function checkAnthropic(doFetch: typeof fetch, key: string, add: Add) {
   }
 }
 
-async function checkGitHub(doFetch: typeof fetch, config: Config, secrets: Secrets, add: Add) {
-  const gh = config.connectors.github;
-  const headers = {
-    authorization: `Bearer ${secrets[gh.token_env]}`,
-    accept: "application/vnd.github+json",
-    "x-github-api-version": "2022-11-28",
-    "user-agent": "studio",
-  };
-  const { defaults, repos } = config["pr-review"];
+async function checkGitHub(github: GitHubClient, config: Config, add: Add) {
+  const repos = repoOverviews(config);
   if (repos.length === 0) add("Watched repos", "warn", "None listed in config/pr-review.yaml");
 
   for (const r of repos) {
     try {
-      const res = await doFetch(`${gh.api_url}/repos/${r.repo}`, { headers });
-      if (!res.ok) {
-        add(`Repo ${r.repo}`, "fail", res.status === 404 ? "Not found, or the token cannot see it" : `HTTP ${res.status}`);
-        continue;
-      }
-      const body = (await res.json()) as { private?: boolean; default_branch?: string };
-      add(`Repo ${r.repo}`, "ok", `${body.private ? "private" : "public"}, default branch ${body.default_branch ?? "?"}`);
-
-      const file = r.directions_file ?? defaults.directions_file;
-      if (file) {
-        const f = await doFetch(`${gh.api_url}/repos/${r.repo}/contents/${file}`, { headers });
-        add(`  ${file}`, f.ok ? "ok" : "warn", f.ok ? "Found; used as review directions" : "Not found; config directions only");
+      const info = await github.getRepo(r.repo);
+      add(`Repo ${r.repo}`, "ok", `${info.private ? "private" : "public"}, default branch ${info.defaultBranch}`);
+      if (r.directionsFile) {
+        const found = await github.hasFile(r.repo, r.directionsFile);
+        add(`  ${r.directionsFile}`, found ? "ok" : "warn", found ? "Found; used as review directions" : "Not found; config directions only");
       }
     } catch (err) {
-      add(`Repo ${r.repo}`, "fail", `Could not reach GitHub: ${String(err)}`);
+      add(`Repo ${r.repo}`, "fail", err instanceof Error ? err.message : String(err));
     }
   }
 }
