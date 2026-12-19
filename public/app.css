@@ -157,3 +157,27 @@ h3 {
 .pulls tr.done td {
   font-style: italic;
 }
+
+.resolve-status {
+  display: block;
+
+  & .ok {
+    color: var(--pico-ins-color);
+  }
+
+  & details {
+    display: inline-block;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  & summary {
+    font-size: 0.75rem;
+  }
+
+  & code {
+    font-size: 0.7rem;
+    word-break: break-all;
+  }
+}

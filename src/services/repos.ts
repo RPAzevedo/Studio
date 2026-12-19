@@ -19,21 +19,21 @@ export function repoOverviews(config: Config): RepoOverview[] {
 }
 
 /** Why a GitHub call could not run or failed. Shared by reads and writes. */
-type Failure = { kind: "unavailable"; reason: string } | { kind: "error"; reason: string } | { kind: "not-watched" };
+export type Failure = { kind: "unavailable"; reason: string } | { kind: "error"; reason: string } | { kind: "not-watched" };
 
 export type OpenPulls = ({ kind: "ok"; truncated: boolean } & OpenPullList) | Failure;
 
 export type PullAction = { kind: "ok" } | { kind: "invalid"; reason: string } | Failure;
 
-interface RepoDeps extends GitHubDeps {
+export interface RepoDeps extends GitHubDeps {
   config: Config;
   secrets: Secrets;
 }
 
-const isWatched = (repo: string, config: Config) => config["pr-review"].repos.some((r) => r.repo === repo);
+export const isWatched = (repo: string, config: Config) => config["pr-review"].repos.some((r) => r.repo === repo);
 
 /** Connects to GitHub for a watched repo and runs `use`, turning every failure into a result. Never throws. */
-async function withGitHub<T>(repo: string, deps: RepoDeps, what: string, use: (github: GitHubClient) => Promise<T>): Promise<T | Failure> {
+export async function withGitHub<T>(repo: string, deps: RepoDeps, what: string, use: (github: GitHubClient) => Promise<T>): Promise<T | Failure> {
   if (!isWatched(repo, deps.config)) return { kind: "not-watched" };
   const github = await connectGitHub(deps.config.connectors.github, deps.secrets, deps);
   if ("problem" in github) return { kind: "unavailable", reason: `${what} ${github.problem}` };

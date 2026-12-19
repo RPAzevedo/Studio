@@ -1,6 +1,7 @@
 /** @jsxImportSource hono/jsx */
 import type { Config } from "../config/schema.ts";
 import type { CiState, MergeMethod, PullSummary } from "../connectors/github.ts";
+import type { ResolveRun } from "../services/conflicts.ts";
 import type { OpenPulls, RepoOverview } from "../services/repos.ts";
 import { Layout } from "./layout.tsx";
 
@@ -102,6 +103,7 @@ function PullRow(props: { repo: string; pull: PullSummary; mergeMethods: MergeMe
   const hint = mergeHint(p);
   const ci = CI_BADGE[p.ci];
   const canMerge = !p.draft && p.mergeable !== "conflicting" && mergeMethods.length > 0;
+  const messageId = pullMessageId(repo, p.number);
   return (
     <tr class={p.draft ? "draft" : undefined}>
       <td>{p.number}</td>
@@ -140,11 +142,25 @@ function PullRow(props: { repo: string; pull: PullSummary; mergeMethods: MergeMe
           <button type="button" hx-post={`${base}/merge`} hx-confirm={`Merge #${p.number} "${p.title}" into ${p.base}?`} disabled={!canMerge} title={hint}>
             Merge
           </button>
+          {p.mergeable === "conflicting" && (
+            <button
+              type="button"
+              class="contrast outline"
+              hx-post={`${base}/resolve`}
+              hx-target={`#${messageId}`}
+              hx-swap="innerHTML"
+              hx-confirm={`Rebase #${p.number} onto ${p.base} and let Claude resolve the conflicts? Studio then force-pushes the rewritten branch.`}
+              disabled={p.crossRepo}
+              title={p.crossRepo ? "PRs from forks aren't supported" : undefined}
+            >
+              Resolve with Claude
+            </button>
+          )}
           <button type="button" class="secondary outline" hx-post={`${base}/close`} hx-confirm={`Close #${p.number} "${p.title}" without merging?`}>
             Close
           </button>
         </form>
-        <small class="pull-message" id={pullMessageId(repo, p.number)}>
+        <small class="pull-message" id={messageId}>
           {hint && <span class="muted">{hint}</span>}
         </small>
       </td>
@@ -167,6 +183,35 @@ export function PullDoneRow(props: { number: number; action: "merged" | "closed"
 /** An action error, swapped into the row's message cell so the row stays usable. */
 export function PullActionError(props: { reason: string }) {
   return <span class="error">{props.reason}</span>;
+}
+
+/**
+ * A "Resolve with Claude" run, swapped into the row's message cell.
+ * While the run is going it polls itself every 3 s; a finished run renders without the trigger, which stops polling.
+ */
+export function ResolveStatus(props: { repo: string; number: number; run: ResolveRun }) {
+  const { run } = props;
+  const record = <code title="Run record">{run.recordPath}</code>;
+  if (run.status === "running") {
+    return (
+      <span class="resolve-status" aria-busy="true" hx-get={`/repos/${props.repo}/pulls/${props.number}/resolve`} hx-trigger="every 3s" hx-target="this" hx-swap="outerHTML">
+        {run.step}…
+      </span>
+    );
+  }
+  if (run.status === "pushed") {
+    return (
+      <span class="resolve-status">
+        <span class="ok">Resolved and pushed {run.newSha?.slice(0, 7)}.</span> Refresh to see the new state. <details><summary>Run record</summary>{record}</details>
+      </span>
+    );
+  }
+  const reason = run.status === "interrupted" ? "Studio stopped before the run finished. Nothing was pushed." : run.error;
+  return (
+    <span class="resolve-status">
+      <span class="error">{reason}</span> <details><summary>Run record</summary>{record}</details>
+    </span>
+  );
 }
 
 /** The open-PR table for one repo. Served on its own and swapped into ReposPage by htmx. */

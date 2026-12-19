@@ -35,6 +35,18 @@ export interface PullSummary {
   mergeable: "mergeable" | "conflicting" | "unknown";
   /** GitHub's mergeStateStatus, e.g. CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE. */
   mergeState: string;
+  /** True when the head branch lives in a fork. */
+  crossRepo: boolean;
+}
+
+/** What Studio needs to check out and push a PR's branch. */
+export interface PullBranch {
+  state: string;
+  headSha: string;
+  headBranch: string;
+  /** owner/name of the repo holding the head branch; differs from the PR's repo for forks. */
+  headRepo: string;
+  base: string;
 }
 
 export interface OpenPullList {
@@ -55,6 +67,7 @@ export interface GitHubClient {
   /** Merges only if the head is still `sha`, so commits pushed after the page loaded are never merged unseen. */
   mergePull(repo: string, number: number, opts: { method: MergeMethod; sha: string }): Promise<void>;
   closePull(repo: string, number: number): Promise<void>;
+  getPull(repo: string, number: number): Promise<PullBranch>;
 }
 
 export const PULLS_PAGE_SIZE = 100;
@@ -73,7 +86,7 @@ const OPEN_PULLS_QUERY = `query($owner: String!, $name: String!, $first: Int!) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
     pullRequests(states: OPEN, first: $first, orderBy: {field: UPDATED_AT, direction: DESC}) {
       nodes {
-        number title url isDraft baseRefName headRefOid updatedAt mergeable mergeStateStatus
+        number title url isDraft baseRefName headRefOid updatedAt mergeable mergeStateStatus isCrossRepository
         author { login }
         labels(first: 20) { nodes { name } }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -102,6 +115,7 @@ interface RawPull {
   updatedAt: string;
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   mergeStateStatus: string;
+  isCrossRepository?: boolean;
   author: { login: string } | null;
   labels: { nodes: { name: string }[] } | null;
   commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] };
@@ -236,6 +250,7 @@ export async function connectGitHub(gh: GitHubConnectorConfig, secrets: Secrets,
           ci: ciHidden.has(i) ? "unknown" : ciState(p.commits.nodes[0]?.commit.statusCheckRollup?.state),
           mergeable: p.mergeable === "MERGEABLE" ? "mergeable" : p.mergeable === "CONFLICTING" ? "conflicting" : "unknown",
           mergeState: p.mergeStateStatus,
+          crossRepo: p.isCrossRepository ?? false,
         })),
       };
     },
@@ -244,6 +259,10 @@ export async function connectGitHub(gh: GitHubConnectorConfig, secrets: Secrets,
     },
     async closePull(repo, number) {
       await writePull(`/repos/${repo}/pulls/${number}`, "PATCH", { state: "closed" }, "close");
+    },
+    async getPull(repo, number) {
+      const p = await getJson<{ state: string; head: { sha: string; ref: string; repo: { full_name: string } | null }; base: { ref: string } }>(`/repos/${repo}/pulls/${number}`);
+      return { state: p.state, headSha: p.head.sha, headBranch: p.head.ref, headRepo: p.head.repo?.full_name ?? "", base: p.base.ref };
     },
   };
 }

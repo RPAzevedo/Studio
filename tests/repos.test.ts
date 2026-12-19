@@ -191,6 +191,20 @@ describe("repos page", () => {
     expect(html).toContain("Blocked by branch rules");
   });
 
+  it("offers Resolve with Claude only on conflicting PRs, disabled for forks", async () => {
+    const { pulls } = setup({
+      respond: () => repoResponse([pull(2, { mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }), pull(5, { mergeable: "CONFLICTING", isCrossRepository: true }), pull(4)]),
+    });
+    const html = await (await pulls()).text();
+    const resolveButton = (n: number) => html.match(new RegExp(`<button[^>]*hx-post="/repos/RPAzevedo/Ontos/pulls/${n}/resolve"[^>]*>`))?.[0];
+    expect(resolveButton(2)).toContain(`hx-target="#${pullMessageId("RPAzevedo/Ontos", 2)}"`);
+    expect(resolveButton(2)).toContain("force-pushes the rewritten branch");
+    expect(resolveButton(2)).not.toContain("disabled");
+    expect(resolveButton(5)).toContain("disabled");
+    expect(resolveButton(5)).toContain("PRs from forks aren&#39;t supported");
+    expect(resolveButton(4)).toBeUndefined();
+  });
+
   it("says so when there are no open PRs", async () => {
     expect(await (await setup().pulls()).text()).toContain("No open PRs");
   });
