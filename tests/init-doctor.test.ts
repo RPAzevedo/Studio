@@ -53,6 +53,25 @@ describe("doctor", () => {
     expect(checks.find((c) => c.name === "Repo RPAzevedo/Gammy")?.status).toBe("fail");
   });
 
+  it("checks the Claude Code CLI is installed and logged in", async () => {
+    const home = newHome();
+    const cli = (auth: string | Error) => async (cmd: string, args: string[]) => {
+      if (cmd !== "claude") throw new Error("unexpected");
+      if (args[0] === "--version") return "2.1.295 (Claude Code)\n";
+      if (auth instanceof Error) throw auth;
+      return auth;
+    };
+    const status = async (run: (cmd: string, args: string[]) => Promise<string>) =>
+      (await runDoctor({ path: home, source: "flag" }, { offline: true, run })).find((c) => c.name === "Claude Code CLI");
+
+    expect(await status(cli(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" })))).toMatchObject({ status: "ok", detail: "claude 2.1.295 (Claude Code), logged in (claude.ai)" });
+    // What the real CLI does when logged out: prints the JSON, then exits 1.
+    const loggedOut = Object.assign(new Error("Command failed: claude auth status --json"), { stdout: JSON.stringify({ loggedIn: false }) });
+    expect(await status(cli(loggedOut))).toMatchObject({ status: "warn", detail: expect.stringContaining("not logged in. Run: claude auth login") });
+    expect(await status(cli(new Error("old CLI")))).toMatchObject({ status: "warn", detail: expect.stringContaining("couldn't read its login status") });
+    expect(await status(async () => { throw new Error("ENOENT"); })).toMatchObject({ status: "warn", detail: expect.stringContaining("not found") });
+  });
+
   it("points to studio init when the home does not exist", async () => {
     const checks = await runDoctor({ path: join(tmp(), "missing"), source: "default" }, { offline: true });
     expect(checks.at(-1)?.detail).toContain("studio init");

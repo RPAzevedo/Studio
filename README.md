@@ -61,21 +61,28 @@ On the Repos page, a PR with conflicts has a **Resolve with Claude** button. It:
 
 1. Checks on GitHub that the PR is open, not from a fork, and still at the commit the page showed.
 2. Fetches the branch into `<data home>/.cache/checkouts/<owner>__<name>/pr-<n>` and rebases it onto the PR's base.
-3. Each time the rebase stops on a conflicting commit, runs the Claude Code CLI headless (`claude -p`) there to resolve it. Studio then continues the rebase itself. Studio puts the conflicting commit and both sides' diffs in the prompt. Claude may read and edit files outside `.git/` and run `git status`, `add` and `rm`, but nothing else: no diff, log or show (they can write to any path), rebase, commit, push or config. It ignores the PR branch's own `.claude/settings.json`, and the run fails if `.git/config` changes.
-4. Checks the rebase finished, nothing is left uncommitted and no conflict markers remain, then runs the optional `verify_command`.
+3. Each time the rebase stops on a conflicting commit, runs the Claude Code CLI headless (`claude -p`) there to resolve it, with the conflicting commit and both sides' diffs in the prompt. Studio then continues the rebase itself.
+   - Claude's session has only the Read, Edit, Write, Glob, Grep and Bash tools. Bash may run only `git status`, `add` and `rm`; any other command is refused. That rules out diff, log and show (they can write to any path), rebase, commit, push and config.
+   - The session ignores your own and the PR branch's Claude Code settings, CLAUDE.md, skills, plugins, hooks and MCP servers (`--restricted --safe-mode --strict-mcp-config`). File tools stay inside the checkout and outside `.git/`.
+   - Each session is capped (`--max-budget-usd`) by what is left of `claude.budgets.per_run_usd` for this run and `per_day_usd` across today's runs. A session's budget is reserved while it runs, so concurrent runs can't spend the same money, and a session that ends without reporting its cost (for example, a timeout) counts as having spent all of it. The run stops when either limit is used up.
+4. Checks the rebase finished, nothing is left uncommitted (including new files Claude didn't stage), no conflict markers remain and `.git/config` is unchanged. Then it runs the optional `verify_command` and checks again that it left the commit, tracked files and `.git/config` alone.
 5. Force-pushes the rebased branch with `--force-with-lease` on the commit the page showed, so commits pushed in the meantime are never overwritten.
 
-The row shows progress and the result. Each run is logged in `<data home>/runs/resolve-conflicts/<owner>__<name>/pr-<n>/`, including Claude's summary and cost. It needs the `claude` CLI installed and logged in (`studio doctor` checks), and a GitHub token with contents write access. Settings:
+The row shows progress and the result. Each run is logged in `<data home>/runs/resolve-conflicts/<owner>__<name>/pr-<n>/`, including Claude's summary and cost. It needs the `claude` CLI installed and logged in (`studio doctor` checks both), and a GitHub token with contents write access. Settings:
 
 ```yaml
 # config/claude.yaml
 cli:
   command: claude
   timeout_seconds: 900     # per Claude session, and per verify_command
+budgets:
+  per_run_usd: 0.50        # across all Claude sessions of one resolve run
+  per_day_usd: 5.00        # across today's resolve runs
 
 # config/pr-review.yaml (under defaults, or per repo)
 resolve_conflicts:
   verify_command: pnpm install && pnpm test   # nothing is pushed if it fails
+  # It runs the repo's own code with your user's access, so set it only for repos you trust.
 ```
 
 ## Development

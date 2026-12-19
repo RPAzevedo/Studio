@@ -8,12 +8,17 @@ export interface ClaudeCodeRequest {
   cwd: string;
   prompt: string;
   model?: string;
-  /** Tools Claude may use without asking, e.g. "Bash(git:*)". */
+  /** The only built-in tools the session has, e.g. ["Read", "Bash"]. */
+  tools: string[];
+  /** Rules for calls that run without asking, e.g. "Bash(git add:*)". Any other call is refused (there is nobody to ask). */
   allowedTools: string[];
   disallowedTools: string[];
+  /** Spending cap for this session, passed as --max-budget-usd. */
+  maxBudgetUsd?: number;
   timeoutMs: number;
 }
 
+/** costUsd is undefined when the session ended without reporting it (e.g. killed by the timeout). */
 export type ClaudeCodeResult = { ok: true; summary: string; costUsd?: number } | { ok: false; reason: string; costUsd?: number };
 
 /** Runs one headless Claude Code session. Injected in tests. Never throws. */
@@ -27,24 +32,38 @@ interface CliResult {
   total_cost_usd?: number;
 }
 
+/**
+ * The CLI arguments for one session. Nothing from your own or the repo's Claude Code setup can widen what it may do:
+ * --restricted ignores user, project and local settings (their allow rules, hooks, plugins) and keeps file tools in the
+ * checkout; --safe-mode turns off CLAUDE.md, skills, plugins and other customizations; --strict-mcp-config with no
+ * --mcp-config leaves no MCP servers; --tools leaves only the listed built-in tools.
+ */
+export function claudeArgs(req: ClaudeCodeRequest): string[] {
+  return [
+    "-p",
+    req.prompt,
+    "--output-format",
+    "json",
+    "--restricted",
+    "--safe-mode",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--permission-mode",
+    "acceptEdits",
+    "--tools",
+    req.tools.join(","),
+    "--allowedTools",
+    req.allowedTools.join(","),
+    "--disallowedTools",
+    req.disallowedTools.join(","),
+    ...(req.maxBudgetUsd !== undefined ? ["--max-budget-usd", req.maxBudgetUsd.toFixed(2)] : []),
+    ...(req.model ? ["--model", req.model] : []),
+  ];
+}
+
 export const runClaudeCode: ClaudeCodeRunner = (req) =>
   new Promise((resolve) => {
-    const args = [
-      "-p",
-      req.prompt,
-      "--output-format",
-      "json",
-      "--permission-mode",
-      "acceptEdits",
-      // Only your own settings: a project's .claude/settings.json on the PR branch can't widen permissions or add hooks.
-      "--setting-sources",
-      "user",
-      "--allowedTools",
-      req.allowedTools.join(","),
-      "--disallowedTools",
-      req.disallowedTools.join(","),
-      ...(req.model ? ["--model", req.model] : []),
-    ];
+    const args = claudeArgs(req);
     // GIT_EDITOR=true lets `git rebase --continue` finish without opening an editor.
     const env = childEnv({ GIT_EDITOR: "true" });
     execFile(req.command, args, { cwd: req.cwd, env, encoding: "utf8", timeout: req.timeoutMs, maxBuffer: 20 * 1024 * 1024 }, (err, stdout, stderr) => {
@@ -57,8 +76,10 @@ export const runClaudeCode: ClaudeCodeRunner = (req) =>
       const costUsd = parsed?.total_cost_usd;
       if (parsed && !parsed.is_error && !err) return resolve({ ok: true, summary: parsed.result ?? "", costUsd });
       const e = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
-      if (e?.code === "ENOENT") return resolve({ ok: false, reason: `${req.command} not found. Install Claude Code and log in.` });
+      // costUsd 0, not undefined: no session started, so nothing was spent.
+      if (e?.code === "ENOENT") return resolve({ ok: false, reason: `${req.command} not found. Install Claude Code and log in.`, costUsd: 0 });
       if (e?.killed) return resolve({ ok: false, reason: `Claude took longer than ${Math.round(req.timeoutMs / 1000)} s and was stopped`, costUsd });
+      if (parsed?.subtype?.includes("budget")) return resolve({ ok: false, reason: "Claude stopped at the spending limit (claude.budgets in claude.yaml)", costUsd });
       const detail = parsed?.result || parsed?.subtype || stderr.trim() || e?.message || "unknown error";
       resolve({ ok: false, reason: `Claude Code failed: ${detail.slice(0, 500)}`, costUsd });
     });

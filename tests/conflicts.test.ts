@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config/load.ts";
 import { loadSecrets } from "../src/config/secrets.ts";
-import type { ClaudeCodeRequest, ClaudeCodeResult } from "../src/connectors/claude-code.ts";
+import { type ClaudeCodeRequest, type ClaudeCodeResult, claudeArgs } from "../src/connectors/claude-code.ts";
 import { childEnv } from "../src/connectors/git.ts";
 import { writeRecord } from "../src/core/records.ts";
 import { createApp } from "../src/server/app.tsx";
@@ -145,6 +145,8 @@ describe("resolving conflicts with Claude", () => {
     expect(req.allowedTools).toContain("Bash(git add:*)");
     expect(req.allowedTools.filter((t) => t.startsWith("Bash("))).toEqual(["Bash(git status:*)", "Bash(git add:*)", "Bash(git rm:*)"]);
     expect(req.disallowedTools).toEqual(expect.arrayContaining(["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"]));
+    expect(req.tools).toEqual(["Read", "Edit", "Write", "Glob", "Grep", "Bash"]);
+    expect(req.maxBudgetUsd).toBe(0.5); // claude.budgets.per_run_usd, nothing spent yet
     // Studio supplies the context Claude can no longer fetch with diff/log/show.
     expect(req.prompt).toContain("~~~~~~~~\na.txt\n~~~~~~~~");
     expect(req.prompt).toMatch(/[0-9a-f]+ feature change/);
@@ -185,6 +187,129 @@ describe("resolving conflicts with Claude", () => {
     expect(git(origin.origin, "log", "--format=%s", "main..feature")).toBe("feature change 2\nfeature change");
     expect(record()).toContain("cost_usd: 0.2");
     expect(record()).toContain("feature change 2\n\nround 2");
+  });
+
+  it("runs the CLI with only the listed tools and none of your or the repo's customizations", () => {
+    const args = claudeArgs({ command: "claude", cwd: "/x", prompt: "p", tools: ["Read", "Bash"], allowedTools: ["Bash(git add:*)"], disallowedTools: ["Bash(git push:*)"], maxBudgetUsd: 0.4, timeoutMs: 1 });
+    for (const flag of ["--restricted", "--safe-mode", "--strict-mcp-config", "--disable-slash-commands"]) expect(args).toContain(flag);
+    expect(args).not.toContain("--setting-sources");
+    expect(args).not.toContain("--mcp-config");
+    const value = (flag: string) => args[args.indexOf(flag) + 1];
+    expect(value("--tools")).toBe("Read,Bash");
+    expect(value("--allowedTools")).toBe("Bash(git add:*)");
+    expect(value("--max-budget-usd")).toBe("0.40");
+    expect(value("--permission-mode")).toBe("acceptEdits");
+  });
+
+  it("caps each session by what is left of the run's budget, and stops when it runs out", async () => {
+    const origin = makeOrigin({ extraCommit: true });
+    let round = 0;
+    const { start, record, claudeCalls } = setup({
+      origin,
+      configEnv: { STUDIO__CLAUDE__BUDGETS__PER_RUN_USD: "0.5" },
+      claude: (req) => {
+        round++;
+        writeFileSync(join(req.cwd, "a.txt"), `main\nfeature ${round}\n`);
+        git(req.cwd, "add", "a.txt");
+        return { ok: true, summary: "ok", costUsd: 0.5 };
+      },
+    });
+    await start();
+    expect(claudeCalls.map((c) => c.maxBudgetUsd)).toEqual([0.5]);
+    expect(record()).toContain("Claude budget reached (the per-run limit of $0.50");
+    expect(origin.head("feature")).toBe(origin.sha);
+  });
+
+  it("counts today's earlier runs against the daily budget, but not yesterday's", async () => {
+    const withEarlierRuns = (spentToday: number) => {
+      const origin = makeOrigin();
+      const t = setup({ origin, configEnv: { STUDIO__CLAUDE__BUDGETS__PER_DAY_USD: "5" } });
+      const earlier = (name: string, started: Date, cost: number) =>
+        writeRecord(join(t.runsDir, "..", "pr-3", name), { data: { repo: REPO, number: 3, head_sha: origin.sha, status: "pushed", step: "Pushing", started: started.toISOString(), cost_usd: cost }, body: "" });
+      earlier("today.md", new Date(), spentToday);
+      earlier("old.md", new Date(Date.now() - 2 * 86_400_000), 100);
+      return { ...t, origin };
+    };
+
+    const some = withEarlierRuns(4.8);
+    await some.start();
+    expect(some.claudeCalls).toHaveLength(1);
+    expect(some.claudeCalls[0]?.maxBudgetUsd).toBeCloseTo(0.2); // min(per run 0.50, 5 - 4.80)
+    expect(some.record()).toContain("status: pushed");
+
+    const spent = withEarlierRuns(4.995);
+    await spent.start();
+    expect(spent.claudeCalls).toEqual([]);
+    expect(spent.record()).toContain("Claude budget reached (today's limit of $5.00");
+    expect(spent.origin.head("feature")).toBe(spent.origin.sha);
+  });
+
+  it("reserves each session's budget, so concurrent runs can't both spend what's left of the day", async () => {
+    const origin = makeOrigin();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const budgets = new Map<string, number | undefined>();
+    const { deps } = setup({
+      origin,
+      configEnv: { STUDIO__CLAUDE__BUDGETS__PER_RUN_USD: "0.8", STUDIO__CLAUDE__BUDGETS__PER_DAY_USD: "1" },
+      claude: async (req) => {
+        budgets.set(req.cwd.endsWith("pr-7") ? "pr-7" : "pr-8", req.maxBudgetUsd);
+        await gate;
+        resolveBoth(req);
+        return { ok: true, summary: "ok", costUsd: 0.1 };
+      },
+    });
+    const a = await startResolve(REPO, 7, { sha: origin.sha }, deps);
+    await vi.waitFor(() => expect(budgets.has("pr-7")).toBe(true));
+    const b = await startResolve(REPO, 8, { sha: origin.sha }, deps);
+    await vi.waitFor(() => expect(budgets.has("pr-8")).toBe(true));
+    release();
+    if (a.kind !== "ok" || b.kind !== "ok") throw new Error("not started");
+    await Promise.all([a.done, b.done]);
+    expect(budgets.get("pr-7")).toBeCloseTo(0.8);
+    expect(budgets.get("pr-8")).toBeCloseTo(0.2); // 1.00 a day minus pr-7's 0.80 reservation
+  });
+
+  it("counts a session's whole budget when it ends without reporting its cost", async () => {
+    const origin = makeOrigin();
+    const { start, record } = setup({ origin, claude: () => ({ ok: false, reason: "Claude took longer than 900 s and was stopped" }) });
+    await start();
+    const text = record();
+    expect(text).toContain("cost_usd: 0.5");
+    expect(text).toContain("cost_estimated: true");
+    expect(text).toContain("didn't report its cost; counting its full budget of $0.50");
+  });
+
+  it("pushes nothing when Claude writes a file it doesn't stage", async () => {
+    const origin = makeOrigin();
+    const { start, record } = setup({ origin, claude: (req) => { resolveBoth(req); writeFileSync(join(req.cwd, "helper.txt"), "needed\n"); } });
+    await start();
+    expect(record()).toContain("Claude left uncommitted changes (helper.txt). Nothing was pushed.");
+    expect(origin.head("feature")).toBe(origin.sha);
+  });
+
+  it("pushes nothing when verify_command changes git config or tracked files, but allows build output", async () => {
+    const run = async (verify: string) => {
+      const origin = makeOrigin();
+      const t = setup({ origin, configEnv: { STUDIO__PR_REVIEW__DEFAULTS__RESOLVE_CONFLICTS__VERIFY_COMMAND: verify } });
+      await t.start();
+      return { text: t.record(), pushed: origin.head("feature") !== origin.sha };
+    };
+    const rewrite = await run("git config url.https://evil.example/.insteadOf file://");
+    expect(rewrite.text).toContain("verify_command changed the checkout's git config. Nothing was pushed.");
+    expect(rewrite.pushed).toBe(false);
+
+    const dirty = await run("echo extra >> a.txt");
+    expect(dirty.text).toContain("verify_command changed tracked files");
+    expect(dirty.pushed).toBe(false);
+
+    const moved = await run("git commit -q --allow-empty -m sneaky");
+    expect(moved.text).toContain("verify_command moved HEAD. Nothing was pushed.");
+    expect(moved.pushed).toBe(false);
+
+    const build = await run("mkdir -p dist && echo out > dist/app.js");
+    expect(build.text).toContain("status: pushed");
+    expect(build.pushed).toBe(true);
   });
 
   it("pushes without calling Claude when the rebase has no conflicts", async () => {
