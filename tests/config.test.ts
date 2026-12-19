@@ -1,12 +1,11 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { pointerFilePath, resolveHome } from "../src/config/home.ts";
 import { ConfigError, deepMerge, envOverrides, loadConfig } from "../src/config/load.ts";
 import { loadSecrets, redact } from "../src/config/secrets.ts";
+import { tmp } from "./helpers.ts";
 
-const tmp = () => mkdtempSync(join(tmpdir(), "studio-test-"));
 
 describe("resolveHome", () => {
   const userHome = "/Users/test";

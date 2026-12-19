@@ -30,9 +30,11 @@ export const claudeSchema = z.object({
 export const connectorsSchema = z.object({
   github: z.object({
     enabled: z.boolean().default(false),
+    /** Where the token comes from: the token_env entry in .env, or the gh CLI's login (`gh auth token`). */
+    token_from: z.enum(["env", "gh"]).default("env"),
     token_env: z.string().default("GITHUB_TOKEN"),
     api_url: z.string().url().default("https://api.github.com"),
-  }).default({ enabled: false, token_env: "GITHUB_TOKEN", api_url: "https://api.github.com" }),
+  }).default({ enabled: false, token_from: "env", token_env: "GITHUB_TOKEN", api_url: "https://api.github.com" }),
   mcp: z.array(z.object({
     name: z.string(),
     command: z.array(z.string()).optional(),
@@ -89,5 +91,7 @@ export const configFiles = {
 } as const;
 
 export type ConfigFile = keyof typeof configFiles;
+
+export type GitHubConnectorConfig = z.infer<typeof connectorsSchema>["github"];
 
 export type Config = { readonly [K in ConfigFile]: z.infer<(typeof configFiles)[K]> };

@@ -3,8 +3,11 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
 import type { Config } from "../config/schema.ts";
+import type { Secrets } from "../config/secrets.ts";
+import type { GitHubDeps } from "../connectors/github.ts";
 import { CODE_ROOT } from "../core/paths.ts";
-import { BoardPage, ReposPage } from "../views/pages.tsx";
+import { openPullsFor, repoOverviews } from "../services/repos.ts";
+import { BoardPage, PullsFragment, ReposPage } from "../views/pages.tsx";
 
 /** Static files the UI needs, mapped to fixed paths so nothing else on disk can be served. */
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
@@ -13,9 +16,10 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   "/vendor/pico.min.css": { file: join(CODE_ROOT, "node_modules", "@picocss", "pico", "css", "pico.min.css"), type: "text/css" },
 };
 
-export interface AppContext {
+export interface AppContext extends GitHubDeps {
   config: Config;
   home: string;
+  secrets: Secrets;
 }
 
 export function createApp(ctx: AppContext) {
@@ -34,7 +38,12 @@ export function createApp(ctx: AppContext) {
   const page = async (node: { toString(): string | Promise<string> }) => `<!DOCTYPE html>${await node.toString()}`;
 
   app.get("/", async (c) => c.html(await page(<BoardPage config={ctx.config} />)));
-  app.get("/repos", async (c) => c.html(await page(<ReposPage config={ctx.config} home={ctx.home} />)));
+  app.get("/repos", async (c) => c.html(await page(<ReposPage repos={repoOverviews(ctx.config)} home={ctx.home} />)));
+  app.get("/repos/:owner/:name/pulls", async (c) => {
+    const result = await openPullsFor(`${c.req.param("owner")}/${c.req.param("name")}`, ctx);
+    if (result.kind === "not-watched") return c.text("Not a watched repo", 404);
+    return c.html(<PullsFragment result={result} />);
+  });
   app.get("/health", (c) => c.json({ ok: true, home: ctx.home }));
 
   for (const [path, { file, type }] of Object.entries(STATIC_FILES)) {

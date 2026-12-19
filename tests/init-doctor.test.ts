@@ -1,18 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runDoctor } from "../src/cli/doctor.ts";
 import { initHome } from "../src/cli/init.ts";
 import { loadConfig } from "../src/config/load.ts";
 import { createApp } from "../src/server/app.tsx";
-
-const tmp = () => mkdtempSync(join(tmpdir(), "studio-test-"));
-const newHome = () => {
-  const home = join(tmp(), "Studio");
-  initHome(home, { env: { XDG_CONFIG_HOME: tmp() } });
-  return home;
-};
+import { newHome, tmp } from "./helpers.ts";
 
 describe("init", () => {
   it("creates a complete data home", () => {
@@ -69,7 +62,7 @@ describe("doctor", () => {
 describe("web app", () => {
   const app = () => {
     const home = newHome();
-    return createApp({ config: loadConfig(home, {}), home });
+    return createApp({ config: loadConfig(home, {}), home, secrets: {} });
   };
 
   it("serves the board on localhost", async () => {

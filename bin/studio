@@ -21,6 +21,11 @@ if [ -d "$ASDF_HOME/shims" ]; then
   fi
 fi
 
+# Homebrew tools such as the gh CLI (connectors.github.token_from: gh) are not on cron's PATH either.
+for dir in /opt/homebrew/bin /usr/local/bin; do
+  if [ -d "$dir" ]; then export PATH="$PATH:$dir"; fi
+done
+
 if ! command -v node >/dev/null 2>&1; then
   echo "studio: node not found. Run 'asdf install' in $ROOT." >&2
   exit 1

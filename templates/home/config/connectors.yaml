@@ -1,6 +1,7 @@
 # External systems Studio can reach. Secrets are referenced by name from .env.
 github:
   enabled: true
+  token_from: env        # env: token_env in .env | gh: the gh CLI's login (gh auth token)
   token_env: GITHUB_TOKEN
   api_url: https://api.github.com   # change for GitHub Enterprise
 

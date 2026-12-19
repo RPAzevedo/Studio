@@ -3,6 +3,22 @@
 :root {
   --studio-gap: 1rem;
   --studio-column-min: 13rem;
+  /* Pico grows the root font with the viewport, up to 131.25% (21px). Studio is a dense
+     work tool, so it stays at 14px everywhere; spacing in rem shrinks with it. */
+  --pico-font-size: 87.5%;
+}
+
+h1 {
+  --pico-font-size: 1.5rem;
+  --pico-typography-spacing-top: 1.5rem;
+}
+
+h2 {
+  --pico-font-size: 1.25rem;
+}
+
+h3 {
+  --pico-font-size: 1.125rem;
 }
 
 .topbar {
@@ -49,4 +65,45 @@
   &[data-status="awaiting-you"] {
     border: 2px solid var(--pico-primary);
   }
+}
+
+.muted {
+  color: var(--pico-muted-color);
+}
+
+.error {
+  color: var(--pico-del-color);
+}
+
+.repo {
+  & header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+  }
+
+  & table {
+    margin-bottom: 0;
+  }
+}
+
+.pulls {
+  font-size: 0.9rem;
+
+  & tr.draft td {
+    color: var(--pico-muted-color);
+  }
+}
+
+.badge {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0 0.4rem;
+  border: 1px solid var(--pico-muted-border-color);
+  border-radius: 0.6rem;
+  font-size: 0.75rem;
+  color: var(--pico-muted-color);
+  vertical-align: middle;
 }

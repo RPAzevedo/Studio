@@ -26,7 +26,7 @@ pnpm install
 ln -s "$PWD/bin/studio" ~/.local/bin/studio     # optional: any folder on your PATH
 
 studio init ~/Data/Studio      # creates the data home, its git repo and the pointer file
-open -e ~/Data/Studio/.env     # add ANTHROPIC_API_KEY and GITHUB_TOKEN
+open -e ~/Data/Studio/.env     # add ANTHROPIC_API_KEY and GITHUB_TOKEN (or see "GitHub token" below)
 studio doctor                  # checks config, secrets, Claude and GitHub access
 studio serve                   # http://127.0.0.1:4800
 ```
@@ -35,6 +35,17 @@ Without the symlink, run commands as `pnpm studio <command>`.
 
 `bin/studio` puts the asdf shims on `PATH` and sets `ASDF_NODEJS_VERSION` from `.tool-versions`. So cron, which has a minimal `PATH` and runs from your home folder, uses the same Node as your shell. To upgrade Node, change `.tool-versions` and run `asdf install`.
 
+## GitHub token
+
+By default Studio reads `GITHUB_TOKEN` from the data home's `.env`. To use your `gh` CLI login instead, so the token stays in the macOS keychain, set this in `<data home>/config/connectors.yaml`:
+
+```yaml
+github:
+  token_from: gh   # runs `gh auth token --hostname <host from api_url>` when a token is needed
+```
+
+`studio doctor` shows which source it used. Studio never reads tokens from shell variables such as those in `~/.zshrc`.
+
 ## Commands
 
 | Command | What it does |
@@ -42,7 +53,7 @@ Without the symlink, run commands as `pnpm studio <command>`.
 | `studio init [path]` | Creates a data home from `templates/home`. `--force` adds missing files without overwriting. |
 | `studio doctor` | Checks the data home, config, `.env` permissions, git safety, API keys and each watched repo. `--offline` skips network checks. |
 | `studio config` | Prints the merged configuration (never secrets). |
-| `studio serve` | Starts the web UI on localhost. `--port` overrides the port. |
+| `studio serve` | Starts the web UI on localhost. `--port` overrides the port. The Repos page shows each watched repo's open PRs, fetched live from GitHub. |
 
 ## Development
 
