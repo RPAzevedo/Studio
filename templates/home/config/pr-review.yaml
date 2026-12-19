@@ -9,6 +9,9 @@ defaults:
   budget_usd_per_review: 0.40
   skip: { drafts: true, authors: ["dependabot[bot]"], labels: [no-ai-review] }
   post_mode: manual          # manual | auto_comment
+  # "Resolve with Claude" on a conflicting PR: run this in the rebased checkout before pushing.
+  # resolve_conflicts:
+  #   verify_command: pnpm install && pnpm test
 
 repos:
   - repo: RPAzevedo/Ontos

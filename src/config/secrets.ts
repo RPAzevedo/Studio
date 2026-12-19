@@ -43,9 +43,9 @@ export function redact(text: string, secrets: Secrets): string {
 export type CommandRunner = (cmd: string, args: string[]) => Promise<string>;
 
 /** Variables gh reads before its keychain login. Removed so a shell export can't pose as the gh login. */
-const GH_TOKEN_VARS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+export const GH_TOKEN_VARS = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
 
-const runCommand: CommandRunner = async (cmd, args) => {
+export const runCommand: CommandRunner = async (cmd, args) => {
   const env = { ...process.env };
   for (const name of GH_TOKEN_VARS) delete env[name];
   const { stdout } = await execFileAsync(cmd, args, { timeout: 5000, encoding: "utf8", env });

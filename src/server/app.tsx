@@ -7,8 +7,9 @@ import type { Config } from "../config/schema.ts";
 import type { Secrets } from "../config/secrets.ts";
 import type { GitHubDeps } from "../connectors/github.ts";
 import { CODE_ROOT } from "../core/paths.ts";
+import { type ConflictDeps, resolveStatus, startResolve } from "../services/conflicts.ts";
 import { closePull, mergePull, openPullsFor, type PullAction, repoOverviews } from "../services/repos.ts";
-import { BoardPage, PullActionError, PullDoneRow, PullsFragment, pullMessageId, ReposPage } from "../views/pages.tsx";
+import { BoardPage, PullActionError, PullDoneRow, PullsFragment, pullMessageId, ReposPage, ResolveStatus } from "../views/pages.tsx";
 
 /** Static files the UI needs, mapped to fixed paths so nothing else on disk can be served. */
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
@@ -17,7 +18,7 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   "/vendor/pico.min.css": { file: join(CODE_ROOT, "node_modules", "@picocss", "pico", "css", "pico.min.css"), type: "text/css" },
 };
 
-export interface AppContext extends GitHubDeps {
+export interface AppContext extends GitHubDeps, ConflictDeps {
   config: Config;
   home: string;
   secrets: Secrets;
@@ -61,6 +62,23 @@ export function createApp(ctx: AppContext) {
     const target = pullTarget(c);
     if (!target) return c.text("Bad PR number", 400);
     return actionResponse(c, target, await closePull(target.repo, target.number, ctx), "closed");
+  });
+  app.post("/repos/:owner/:name/pulls/:number/resolve", async (c) => {
+    const target = pullTarget(c);
+    if (!target) return c.text("Bad PR number", 400);
+    const form = await c.req.parseBody();
+    const result = await startResolve(target.repo, target.number, { sha: String(form.sha ?? "") }, ctx);
+    if (result.kind === "not-watched") return c.text("Not a watched repo", 404);
+    if (result.kind === "invalid") return c.text(result.reason, 400);
+    if (result.kind !== "ok") return c.html(<PullActionError reason={result.reason} />);
+    return c.html(<ResolveStatus repo={target.repo} number={target.number} run={result.run} />);
+  });
+  app.get("/repos/:owner/:name/pulls/:number/resolve", (c) => {
+    const target = pullTarget(c);
+    if (!target) return c.text("Bad PR number", 400);
+    const result = resolveStatus(target.repo, target.number, ctx);
+    if (result.kind === "not-watched") return c.text("Not a watched repo", 404);
+    return c.html(result.run ? <ResolveStatus repo={target.repo} number={target.number} run={result.run} /> : "");
   });
   app.get("/health", (c) => c.json({ ok: true, home: ctx.home }));
 

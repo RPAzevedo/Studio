@@ -25,6 +25,11 @@ export const claudeSchema = z.object({
     per_day_usd: z.number().positive().default(5),
   }).default({ per_run_usd: 0.5, per_day_usd: 5 }),
   approval: z.object({ default: z.enum(["propose", "auto_apply"]).default("propose") }).default({ default: "propose" }),
+  /** The Claude Code CLI, used to resolve PR conflicts. timeout_seconds limits each Claude session and each verify_command. */
+  cli: z.object({
+    command: z.string().default("claude"),
+    timeout_seconds: z.number().int().positive().default(900),
+  }).default({ command: "claude", timeout_seconds: 900 }),
 });
 
 export const connectorsSchema = z.object({
@@ -69,6 +74,10 @@ const reviewSettings = z.object({
     labels: z.array(z.string()).optional(),
   }).optional(),
   post_mode: z.enum(["manual", "auto_comment"]).optional(),
+  resolve_conflicts: z.object({
+    /** Shell command run in the checkout after Claude resolves conflicts, e.g. "pnpm install && pnpm test". Nothing is pushed if it fails. */
+    verify_command: z.string().optional(),
+  }).optional(),
 });
 
 export const prReviewSchema = z.object({

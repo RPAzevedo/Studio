@@ -23,6 +23,9 @@ claude:
     per_day_usd: 5.00
   approval:
     default: propose
+  cli:
+    command: claude
+    timeout_seconds: 900
 
 connectors:
   github:

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { ResolvedHome } from "../config/home.ts";
 import { ConfigError, loadConfig } from "../config/load.ts";
 import type { Config } from "../config/schema.ts";
-import { envFilePath, envFileTooOpen, loadSecrets } from "../config/secrets.ts";
+import { type CommandRunner, envFilePath, envFileTooOpen, loadSecrets, runCommand } from "../config/secrets.ts";
 import { connectGitHub, type GitHubClient, type GitHubDeps } from "../connectors/github.ts";
 import { readMarker } from "../core/marker.ts";
 import { SCHEMA_VERSION } from "../core/version.ts";
@@ -60,6 +60,8 @@ export async function runDoctor(resolved: ResolvedHome, opts: DoctorOptions = {}
   const claudeKey = secrets[config.claude.api_key_env];
   add("Claude API key", claudeKey ? "ok" : "fail", claudeKey ? `${config.claude.api_key_env} is set` : `Add ${config.claude.api_key_env} to .env`);
 
+  await checkClaudeCli(config.claude.cli.command, opts.run ?? runCommand, add);
+
   let github: GitHubClient | undefined;
   if (config.connectors.github.enabled) {
     const conn = await connectGitHub(config.connectors.github, secrets, opts);
@@ -101,6 +103,16 @@ function checkGitSafety(home: string, add: Add) {
   if (tracked) add("Secrets in git", "fail", ".env is tracked by git. Run: git rm --cached .env");
   else if (!ignored) add("Secrets in git", "warn", "Add .env to .gitignore");
   else add("Secrets in git", "ok", ".env is ignored");
+}
+
+/** "Resolve with Claude" needs the Claude Code CLI. Without it only that button fails, so this is a warning. */
+async function checkClaudeCli(command: string, run: CommandRunner, add: Add) {
+  try {
+    const version = (await run(command, ["--version"])).trim().split("\n")[0] ?? "";
+    add("Claude Code CLI", "ok", `${command} ${version.slice(0, 60)}`.trim());
+  } catch {
+    add("Claude Code CLI", "warn", `${command} not found. Install Claude Code and log in to resolve PR conflicts from the Repos page.`);
+  }
 }
 
 async function checkAnthropic(doFetch: typeof fetch, key: string, add: Add) {

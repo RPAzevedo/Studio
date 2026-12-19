@@ -9,3 +9,7 @@ budgets:
   per_day_usd: 5.00
 approval:
   default: propose   # propose | auto_apply
+# The Claude Code CLI, used by "Resolve with Claude" on the Repos page. Runs on your Claude Code login.
+cli:
+  command: claude          # or an absolute path
+  timeout_seconds: 900     # per Claude session, and per verify_command
