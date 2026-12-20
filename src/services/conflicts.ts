@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { promisify } from "node:util";
+import type { Config } from "../config/schema.ts";
 import { redact } from "../config/secrets.ts";
 import { type ClaudeCodeResult, type ClaudeCodeRunner, floorCents, runClaudeCode } from "../connectors/claude-code.ts";
 import { childEnv, type Git, GitError, gitAuth, gitIn, githubRemoteUrl } from "../connectors/git.ts";
@@ -422,8 +423,17 @@ class RunLog {
   }
 }
 
+/**
+ * The command run before pushing: the repo's own verify_command, else the defaults'. Undefined when there is none to run,
+ * including when it is "" (a repo can set that to turn off the defaults' command).
+ */
+export function verifyCommandFor(config: Config, repo: string): string | undefined {
+  const { defaults, repos } = config["pr-review"];
+  return (repos.find((r) => r.repo === repo)?.resolve_conflicts?.verify_command ?? defaults.resolve_conflicts?.verify_command) || undefined;
+}
+
 /** What Studio tells Claude about the commit the rebase stopped on. */
-interface ConflictContext {
+export interface ConflictContext {
   commit: string;
   files: string[];
   prSide: string;
@@ -444,7 +454,8 @@ async function conflictContext(git: Git, baseRef: string): Promise<ConflictConte
   return { commit, files, prSide: clip(prSide.trim()), baseSide: clip(`${baseLog.trim()}\n\n${baseDiff.trim()}`.trim()) };
 }
 
-function claudePrompt(repo: string, branch: string, base: string, ctx: ConflictContext): string {
+/** The prompt for one Claude session. The Tasks page shows it with placeholders, so it never drifts from what Claude gets. */
+export function resolvePrompt(repo: string, branch: string, base: string, ctx: ConflictContext): string {
   const fence = (text: string) => `~~~~~~~~\n${text || "(none)"}\n~~~~~~~~`;
   return `You are in a git checkout of ${repo}. A rebase of the PR branch \`${branch}\` onto \`origin/${base}\` stopped on a commit with merge conflicts. Resolve them:
 
@@ -539,7 +550,7 @@ async function rebaseAndPush(log: RunLog, repo: string, number: number, sha: str
   const newSha = (await git.run(["rev-parse", "HEAD"])).trim();
   if (newSha === sha) throw new RunError(`The branch already contains ${base}; there was nothing to resolve.`);
 
-  const verify = config["pr-review"].repos.find((r) => r.repo === repo)?.resolve_conflicts?.verify_command ?? config["pr-review"].defaults.resolve_conflicts?.verify_command;
+  const verify = verifyCommandFor(config, repo);
   if (verify) {
     log.step(`Running ${verify}`);
     const out = await runVerify(verify, dir, timeoutMs);
@@ -598,7 +609,7 @@ async function resolveWithClaude(log: RunLog, git: Git, ctx: { repo: string; bra
       result = await (deps.runClaude ?? runClaudeCode)({
         command: config.claude.cli.command,
         cwd: ctx.dir,
-        prompt: claudePrompt(ctx.repo, ctx.branch, ctx.base, context),
+        prompt: resolvePrompt(ctx.repo, ctx.branch, ctx.base, context),
         model: config.claude.models.default,
         tools: CLAUDE_TOOLS,
         allowedTools: CLAUDE_ALLOWED_TOOLS,
