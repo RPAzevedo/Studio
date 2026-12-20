@@ -5,6 +5,7 @@ import type { ResolveRun, RunDetail } from "../services/conflicts.ts";
 import type { ClosedPulls, OpenPulls, RepoOverview } from "../services/repos.ts";
 import { Layout } from "./layout.tsx";
 import { PullRunsRow, runHref } from "./runs.tsx";
+import { skillHref } from "./tasks.tsx";
 
 /** Board columns, in lifecycle order. They match review_status values on PR records. */
 export const BOARD_COLUMNS = [
@@ -57,7 +58,16 @@ export function ReposPage(props: { repos: RepoOverview[]; home: string }) {
               <strong>{r.repo}</strong>
             </a>
             <small class="muted">
-              Skills: {r.skills.join(", ") || "none"} · Directions file: {r.directionsFile ?? "none"}
+              Skills:{" "}
+              {r.skills.length === 0
+                ? "none"
+                : r.skills.map((id, i) => (
+                    <>
+                      {i > 0 && ", "}
+                      <a href={skillHref(id)}>{id}</a>
+                    </>
+                  ))}{" "}
+              · Directions file: {r.directionsFile ?? "none"}
             </small>
           </header>
           <div data-pulls hx-get={`/repos/${r.repo}/pulls`} hx-trigger="load" hx-swap="innerHTML">

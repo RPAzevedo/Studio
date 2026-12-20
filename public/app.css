@@ -308,3 +308,64 @@ pre.record-text {
     margin-bottom: 0.5rem;
   }
 }
+
+/* Tasks and Skills pages. */
+
+.task,
+.skill {
+  & > header {
+    display: flex;
+    align-items: baseline;
+    gap: 0.25rem;
+  }
+}
+
+.task-live {
+  color: var(--pico-ins-color);
+  border-color: var(--pico-ins-color);
+}
+
+.task-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin-bottom: 0.75rem;
+
+  & dt {
+    font-weight: 600;
+  }
+
+  & dd {
+    margin: 0;
+  }
+
+  & code {
+    font-size: 0.8rem;
+  }
+}
+
+.task-skills,
+.task-values {
+  margin: 0;
+  padding-left: 0;
+
+  & li {
+    list-style: none;
+  }
+}
+
+.skill-missing {
+  color: var(--pico-del-color);
+}
+
+.task-fold {
+  margin-bottom: 0.5rem;
+
+  & > summary {
+    color: var(--pico-muted-color);
+  }
+
+  & pre.record-text {
+    margin-top: 0.5rem;
+  }
+}

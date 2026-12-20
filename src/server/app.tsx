@@ -9,9 +9,12 @@ import type { GitHubDeps } from "../connectors/github.ts";
 import { githubWebUrl } from "../connectors/git.ts";
 import { CODE_ROOT } from "../core/paths.ts";
 import { type ConflictDeps, listRuns, readRun, resolveStatus, runsForPulls, spendToday, startResolve } from "../services/conflicts.ts";
+import { listSkills, skillsDir, skillUsage } from "../services/skills.ts";
+import { listTasks } from "../services/tasks.ts";
 import { closedPullsFor, closePull, mergePull, openPullsFor, type PullAction, repoOverviews } from "../services/repos.ts";
 import { BoardPage, ClosedPullsFragment, PullActionError, PullDoneRow, PullsFragment, pullMessageId, ReposPage, ResolveStatus } from "../views/pages.tsx";
 import { RunPage, RunsPage } from "../views/runs.tsx";
+import { SkillsPage, TasksPage } from "../views/tasks.tsx";
 
 /** Static files the UI needs, mapped to fixed paths so nothing else on disk can be served. */
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
@@ -96,6 +99,8 @@ export function createApp(ctx: AppContext) {
     if (!run) return c.text("No such run", 404);
     return c.html(await page(<RunPage run={run} githubWeb={githubWebUrl(ctx.config.connectors.github)} />));
   });
+  app.get("/tasks", async (c) => c.html(await page(<TasksPage tasks={listTasks(ctx.config, ctx.home)} />)));
+  app.get("/skills", async (c) => c.html(await page(<SkillsPage skills={listSkills(ctx.home)} usage={skillUsage(ctx.config)} dir={skillsDir(ctx.home)} />)));
   app.get("/health", (c) => c.json({ ok: true, home: ctx.home }));
 
   for (const [path, { file, type }] of Object.entries(STATIC_FILES)) {

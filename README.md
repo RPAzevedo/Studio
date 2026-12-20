@@ -61,7 +61,7 @@ github:
 | `studio init [path]` | Creates a data home from `templates/home`. Writes the pointer file `~/.config/studio/home`, unless it already names another working data home (`--no-pointer` skips it). `--force` adds missing files without overwriting them. `--repoint` points the pointer file here even if it names another data home. |
 | `studio doctor` | Checks the data home, config, `.env` permissions, git safety, API keys and each watched repo. `--offline` skips network checks. |
 | `studio config` | Prints the merged configuration (never secrets). |
-| `studio serve` | Starts the web UI on localhost. `--port` overrides the port. The Repos page shows each watched repo's open PRs, fetched live from GitHub, with their CI status, and lets you merge (with any method the repo allows) or close each one. A **Merged & closed** tab per repo shows its 20 most recently closed PRs instead. Under each PR, a folded list shows its Resolve with Claude runs; each run unfolds into its full record. Merging and closing need a token with pull request and contents write access; the `gh` CLI login has it. Conflicting PRs also get **Resolve with Claude** (see below). |
+| `studio serve` | Starts the web UI on localhost. `--port` overrides the port. The Repos page shows each watched repo's open PRs, fetched live from GitHub, with their CI status, and lets you merge (with any method the repo allows) or close each one. A **Merged & closed** tab per repo shows its 20 most recently closed PRs instead. Under each PR, a folded list shows its Resolve with Claude runs; each run unfolds into its full record. Merging and closing need a token with pull request and contents write access; the `gh` CLI login has it. Conflicting PRs also get **Resolve with Claude** (see below). The **Tasks** and **Skills** pages show what Studio can hand to Claude (see below). |
 
 ## Resolve with Claude
 
@@ -92,6 +92,12 @@ resolve_conflicts:
   verify_command: pnpm install && pnpm test   # nothing is pushed if it fails
   # It runs the repo's own code with your user's access, so set it only for repos you trust.
 ```
+
+## Tasks and skills
+
+The **Tasks** page lists each job Studio can give Claude, live or planned: what starts it, what it runs on, the skills it uses, the exact prompt Claude gets (with placeholders for what Studio fills in), the tools Claude may use and the settings from your config. A skill that `pr-review.yaml` names is flagged when `<data home>/skills/` lacks it, or when it can't be used (no `SKILL.md`, no frontmatter or description, or a broken symlink).
+
+The **Skills** page lists every folder in `<data home>/skills/` with its `SKILL.md` name, description and full text, and which repos use it. To add a skill, create `skills/<id>/SKILL.md` starting with `name` and `description` in YAML frontmatter, then list `<id>` under `skills:` in `config/pr-review.yaml`.
 
 ## Development
 

@@ -19,6 +19,8 @@ export function Layout(props: { title: string; children: Child }) {
             <a href="/">Board</a>
             <a href="/repos">Repos</a>
             <a href="/runs">Runs</a>
+            <a href="/tasks">Tasks</a>
+            <a href="/skills">Skills</a>
           </nav>
         </header>
         <main class="container-fluid">{props.children}</main>
