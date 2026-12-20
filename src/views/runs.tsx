@@ -1,6 +1,7 @@
 /** @jsxImportSource hono/jsx */
 import type { RunDetail, RunStatus, RunSummary } from "../services/conflicts.ts";
 import { Layout } from "./layout.tsx";
+import { When } from "./time.tsx";
 
 const STATUS_LABEL: Record<RunStatus, string> = { running: "running", pushed: "pushed", failed: "failed", interrupted: "interrupted" };
 
@@ -9,8 +10,6 @@ export const runHref = (repo: string, number: number, id: string) => `/runs/${re
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const shortSha = (sha?: string) => sha?.slice(0, 7);
-/** "2026-12-20T10:11:12.345Z" → "2026-12-20 10:11:12" (UTC, as written in the record). */
-const when = (iso?: string) => (iso ? iso.replace("T", " ").replace(/\.\d+Z$|Z$/, "") : "");
 
 function duration(start: string, end?: string): string | undefined {
   const ms = end ? Date.parse(end) - Date.parse(start) : Number.NaN;
@@ -35,7 +34,7 @@ function Cost(props: { run: RunSummary }) {
 export function RunsPage(props: { runs: RunSummary[]; spend: { spentUsd: number; limitUsd: number; estimated: boolean }; home: string; githubWeb: string }) {
   const { runs, spend } = props;
   return (
-    <Layout title="Runs">
+    <Layout title="Runs" active="/runs">
       <hgroup>
         <h1>Resolve runs</h1>
         <p>
@@ -49,7 +48,7 @@ export function RunsPage(props: { runs: RunSummary[]; spend: { spentUsd: number;
         <table class="runs">
           <thead>
             <tr>
-              <th>Started (UTC)</th>
+              <th>Started</th>
               <th>PR</th>
               <th>Status</th>
               <th>Step or error</th>
@@ -62,7 +61,7 @@ export function RunsPage(props: { runs: RunSummary[]; spend: { spentUsd: number;
               <tr>
                 <td>
                   <a href={runHref(r.repo, r.number, r.id)}>
-                    <time datetime={r.started}>{when(r.started)}</time>
+                    <When iso={r.started} />
                   </a>
                 </td>
                 <td>
@@ -93,7 +92,7 @@ export function RunPage(props: { run: RunDetail; githubWeb: string }) {
   const href = runHref(run.repo, run.number, run.id);
   const live = run.status === "running" ? { "hx-get": href, "hx-trigger": "every 3s", "hx-select": "#run", "hx-target": "#run", "hx-swap": "outerHTML" } : {};
   return (
-    <Layout title={`Run ${run.repo}#${run.number}`}>
+    <Layout title={`Run ${run.repo}#${run.number}`} active="/runs">
       <p>
         <a href="/runs">← All runs</a>
       </p>
@@ -129,13 +128,13 @@ export function RunPage(props: { run: RunDetail; githubWeb: string }) {
               </>
             )}
           </dd>
-          <dt>Started (UTC)</dt>
+          <dt>Started</dt>
           <dd>
-            <time datetime={run.started}>{when(run.started)}</time>
+            <When iso={run.started} />
             {run.finished && (
               <>
                 {", finished "}
-                <time datetime={run.finished}>{when(run.finished)}</time>
+                <When iso={run.finished} />
                 {duration(run.started, run.finished) && ` (${duration(run.started, run.finished)})`}
               </>
             )}
@@ -165,7 +164,7 @@ function RunRecord(props: { run: RunDetail; compact?: boolean }) {
       <ol class="run-log">
         {run.log.map((l) => (
           <li>
-            <time datetime={l.time}>{when(l.time)}</time> <span class="record-text">{l.text}</span>
+            <When iso={l.time} /> <span class="record-text">{l.text}</span>
           </li>
         ))}
       </ol>
@@ -202,7 +201,7 @@ export function PullRunsRow(props: { repo: string; number: number; runs: RunDeta
               <li>
                 <details class="run-fold">
                   <summary>
-                    <time datetime={r.started}>{when(r.started)}</time> <StatusBadge status={r.status} /> <span class={r.status === "failed" ? "error" : "muted"}>{outcome(r)}</span> · <Cost run={r} /> ·{" "}
+                    <When iso={r.started} /> <StatusBadge status={r.status} /> <span class={r.status === "failed" ? "error" : "muted"}>{outcome(r)}</span> · <Cost run={r} /> ·{" "}
                     <a href={runHref(props.repo, props.number, r.id)} title={r.recordPath}>
                       Full record
                     </a>

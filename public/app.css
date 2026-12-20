@@ -33,6 +33,22 @@ h3 {
     display: flex;
     gap: 1.25rem;
   }
+
+  & .brand {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  & nav a {
+    text-decoration: none;
+  }
+
+  & nav a[aria-current="page"] {
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 0.35em;
+    text-decoration-thickness: 2px;
+  }
 }
 
 .board {
@@ -132,6 +148,7 @@ h3 {
 
 .pull-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.35rem;
   align-items: center;
   margin: 0;
@@ -240,8 +257,14 @@ pre.record-text {
 
 .pull-tabs {
   display: flex;
+  justify-content: space-between;
   gap: 0.35rem;
   margin-bottom: 0.75rem;
+
+  & [role="tablist"] {
+    display: flex;
+    gap: 0.35rem;
+  }
 
   & button {
     width: auto;
@@ -368,4 +391,48 @@ pre.record-text {
   & pre.record-text {
     margin-top: 0.5rem;
   }
+}
+
+/* Wide tables scroll sideways instead of overflowing narrow windows. */
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+/* First run: no repos watched yet. */
+
+.getting-started {
+  & ol {
+    margin-bottom: 0;
+  }
+
+  & pre {
+    margin: 0.5rem 0;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.8rem;
+  }
+}
+
+.retry {
+  width: auto;
+  margin: 0 0 0 0.5rem;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+/* Failures that have no row or section to show in (see public/app.js). */
+
+.toast {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  max-width: 28rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--pico-del-color);
+  border-radius: var(--pico-border-radius);
+  background: var(--pico-card-background-color);
+  box-shadow: var(--pico-card-box-shadow);
+  color: var(--pico-del-color);
+  font-size: 0.9rem;
+  z-index: 10;
 }

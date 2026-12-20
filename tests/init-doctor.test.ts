@@ -74,6 +74,16 @@ describe("doctor", () => {
     expect(await status(async () => { throw new Error("ENOENT"); })).toMatchObject({ status: "warn", detail: expect.stringContaining("not found") });
   });
 
+  it("gives advice it can back up for an old data home", async () => {
+    const home = newHome();
+    writeFileSync(join(home, "studio.yaml"), "schema_version: 0\n");
+    const checks = await runDoctor({ path: home, source: "flag" }, { offline: true });
+    const schema = checks.find((c) => c.name === "Schema version");
+    expect(schema?.status).toBe("fail");
+    expect(schema?.detail).not.toContain("studio migrate");
+    expect(schema?.detail).toContain("studio init");
+  });
+
   it("points to studio init when the home does not exist", async () => {
     const checks = await runDoctor({ path: join(tmp(), "missing"), source: "default" }, { offline: true });
     expect(checks.at(-1)?.detail).toContain("studio init");
@@ -87,12 +97,23 @@ describe("web app", () => {
     return createApp({ config: loadConfig(home, {}), home, secrets: {} });
   };
 
-  it("serves the board on localhost", async () => {
-    const res = await app().request("/", { headers: { host: "127.0.0.1:4800" } });
+  it("starts on the Repos page, keeping the board at /board", async () => {
+    const root = await app().request("/", { headers: { host: "127.0.0.1:4800" } });
+    expect(root.status).toBe(302);
+    expect(root.headers.get("location")).toBe("/repos");
+    const res = await app().request("/board", { headers: { host: "127.0.0.1:4800" } });
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain("Awaiting you");
     expect(html).toContain("Watching 2 repos");
+  });
+
+  it("marks the current page in the nav", async () => {
+    const html = await (await app().request("/runs", { headers: { host: "127.0.0.1:4800" } })).text();
+    expect(html).toContain('<a href="/runs" aria-current="page">');
+    expect(html).not.toContain('<a href="/repos" aria-current');
+    expect(html).toContain('<script src="/public/app.js" defer="">');
+    expect((await app().request("/public/app.js", { headers: { host: "127.0.0.1:4800" } })).status).toBe(200);
   });
 
   it("serves vendored assets", async () => {

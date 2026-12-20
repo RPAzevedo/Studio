@@ -19,6 +19,7 @@ import { SkillsPage, TasksPage } from "../views/tasks.tsx";
 /** Static files the UI needs, mapped to fixed paths so nothing else on disk can be served. */
 const STATIC_FILES: Record<string, { file: string; type: string }> = {
   "/public/app.css": { file: join(CODE_ROOT, "public", "app.css"), type: "text/css" },
+  "/public/app.js": { file: join(CODE_ROOT, "public", "app.js"), type: "text/javascript" },
   "/vendor/htmx.min.js": { file: join(CODE_ROOT, "node_modules", "htmx.org", "dist", "htmx.min.js"), type: "text/javascript" },
   "/vendor/pico.min.css": { file: join(CODE_ROOT, "node_modules", "@picocss", "pico", "css", "pico.min.css"), type: "text/css" },
 };
@@ -48,7 +49,9 @@ export function createApp(ctx: AppContext) {
   // Pico CSS needs standards mode, so every page starts with a doctype.
   const page = async (node: { toString(): string | Promise<string> }) => `<!DOCTYPE html>${await node.toString()}`;
 
-  app.get("/", async (c) => c.html(await page(<BoardPage config={ctx.config} />)));
+  // The board is empty until PR sync lands (roadmap phase 3), so start on the page that works.
+  app.get("/", (c) => c.redirect("/repos"));
+  app.get("/board", async (c) => c.html(await page(<BoardPage config={ctx.config} />)));
   app.get("/repos", async (c) => c.html(await page(<ReposPage repos={repoOverviews(ctx.config)} home={ctx.home} />)));
   app.get("/repos/:owner/:name/pulls", async (c) => {
     const repo = `${c.req.param("owner")}/${c.req.param("name")}`;
