@@ -24,6 +24,14 @@ export function pointerFilePath(env: NodeJS.ProcessEnv = process.env, userHome: 
   return join(base, "studio", "home");
 }
 
+/** The folder the pointer file names, expanded, or undefined if there is no pointer or it is empty. */
+export function readPointer(env: NodeJS.ProcessEnv = process.env, userHome: string = homedir()): string | undefined {
+  const pointer = pointerFilePath(env, userHome);
+  if (!existsSync(pointer)) return undefined;
+  const target = readFileSync(pointer, "utf8").trim();
+  return target ? expandHome(target, userHome) : undefined;
+}
+
 /**
  * Finds the data home. First match wins:
  * --home flag, STUDIO_HOME, the pointer file, then ~/Data/Studio.
@@ -35,11 +43,8 @@ export function resolveHome(opts: ResolveHomeOptions = {}): ResolvedHome {
   if (opts.flag) return { path: expandHome(opts.flag, userHome), source: "flag" };
   if (env.STUDIO_HOME) return { path: expandHome(env.STUDIO_HOME, userHome), source: "env" };
 
-  const pointer = pointerFilePath(env, userHome);
-  if (existsSync(pointer)) {
-    const target = readFileSync(pointer, "utf8").trim();
-    if (target) return { path: expandHome(target, userHome), source: "pointer" };
-  }
+  const pointer = readPointer(env, userHome);
+  if (pointer) return { path: pointer, source: "pointer" };
 
   return { path: expandHome(DEFAULT_HOME, userHome), source: "default" };
 }

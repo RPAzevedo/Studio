@@ -16,3 +16,21 @@ export function readMarker(home: string): Marker | undefined {
   if (!value || typeof value.schema_version !== "number") return undefined;
   return value as Marker;
 }
+
+export type HomeState = "ok" | "missing-folder" | "missing-marker" | "invalid-marker";
+
+/** Says whether a folder is a working data home, and if not, why. */
+export function checkHome(home: string): HomeState {
+  if (!existsSync(home)) return "missing-folder";
+  if (!existsSync(join(home, MARKER_FILE))) return "missing-marker";
+  try {
+    return readMarker(home) ? "ok" : "invalid-marker";
+  } catch {
+    return "invalid-marker";
+  }
+}
+
+/** True if the folder has a readable marker. A missing or unparseable studio.yaml means it is not a working home. */
+export function isDataHome(home: string): boolean {
+  return checkHome(home) === "ok";
+}

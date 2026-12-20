@@ -2,20 +2,27 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stringify } from "yaml";
-import { pointerFilePath } from "../config/home.ts";
+import { pointerFilePath, readPointer } from "../config/home.ts";
+import { isDataHome } from "../core/marker.ts";
 import { CODE_ROOT } from "../core/paths.ts";
 import { MARKER_FILE, SCHEMA_VERSION } from "../core/version.ts";
 
 export interface InitOptions {
+  /** Add missing files to a non-empty folder. */
   force?: boolean;
   pointer?: boolean;
+  /** Point the pointer file here even if it names another working data home. */
+  repoint?: boolean;
   git?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
 export interface InitResult {
   home: string;
+  /** Set when the pointer file was written. */
   pointerFile?: string;
+  /** Set when the pointer file already named another working data home and was left alone. */
+  pointerKept?: string;
   git: boolean;
 }
 
@@ -44,10 +51,19 @@ export function initHome(home: string, opts: InitOptions = {}): InitResult {
   }
 
   let pointerFile: string | undefined;
+  let pointerKept: string | undefined;
   if (opts.pointer !== false) {
-    pointerFile = pointerFilePath(opts.env ?? process.env);
-    mkdirSync(dirname(pointerFile), { recursive: true });
-    writeFileSync(pointerFile, `${home}\n`);
+    const env = opts.env ?? process.env;
+    const path = pointerFilePath(env);
+    const current = readPointer(env);
+    if (current && current !== home && isDataHome(current) && !opts.repoint) {
+      // Never silently move the user off a working data home (e.g. a throwaway demo init).
+      pointerKept = current;
+    } else {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `${home}\n`);
+      pointerFile = path;
+    }
   }
 
   let git = false;
@@ -60,5 +76,5 @@ export function initHome(home: string, opts: InitOptions = {}): InitResult {
     }
   }
 
-  return { home, pointerFile, git };
+  return { home, pointerFile, pointerKept, git };
 }
