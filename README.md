@@ -58,7 +58,7 @@ github:
 
 | Command | What it does |
 | --- | --- |
-| `studio init [path]` | Creates a data home from `templates/home`. `--force` adds missing files without overwriting. |
+| `studio init [path]` | Creates a data home from `templates/home`. Writes the pointer file `~/.config/studio/home`, unless it already names another working data home (`--no-pointer` skips it). `--force` adds missing files without overwriting them. `--repoint` points the pointer file here even if it names another data home. |
 | `studio doctor` | Checks the data home, config, `.env` permissions, git safety, API keys and each watched repo. `--offline` skips network checks. |
 | `studio config` | Prints the merged configuration (never secrets). |
 | `studio serve` | Starts the web UI on localhost. `--port` overrides the port. The Repos page shows each watched repo's open PRs, fetched live from GitHub, with their CI status, and lets you merge (with any method the repo allows) or close each one. A **Merged & closed** tab per repo shows its 20 most recently closed PRs instead. Under each PR, a folded list shows its Resolve with Claude runs; each run unfolds into its full record. Merging and closing need a token with pull request and contents write access; the `gh` CLI login has it. Conflicting PRs also get **Resolve with Claude** (see below). |
