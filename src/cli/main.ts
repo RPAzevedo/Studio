@@ -80,8 +80,12 @@ program
     const config = loadConfig(home, env);
     const { host, port } = config.app.server;
     if (host !== "127.0.0.1" && host !== "localhost") throw new Error(`Refusing to listen on ${host}; Studio is local-only.`);
-    serve({ fetch: createApp({ config, home, secrets: loadSecrets(home) }).fetch, hostname: host, port }, () => {
+    const server = serve({ fetch: createApp({ config, home, secrets: loadSecrets(home) }).fetch, hostname: host, port }, () => {
       console.log(`Studio is running at http://${host}:${port}  (data: ${home})`);
+    });
+    server.on("error", (err: NodeJS.ErrnoException) => {
+      console.error(err.code === "EADDRINUSE" ? `Port ${port} is in use, maybe by another studio serve. Pick another with --port ${port + 1}.` : err.message);
+      process.exit(1);
     });
   });
 

@@ -6,11 +6,14 @@ import { loadSecrets } from "../src/config/secrets.ts";
 import { type GitHubDeps, graphqlUrl } from "../src/connectors/github.ts";
 import { writeRecord } from "../src/core/records.ts";
 import { createApp } from "../src/server/app.tsx";
-import { pullMessageId } from "../src/views/pages.tsx";
+import { PullsFragment, pullMessageId } from "../src/views/pages.tsx";
+import { relativeTime } from "../src/views/time.tsx";
 import { fakeGh, LOCAL, newHome, watch } from "./helpers.ts";
 
 const TOKEN = "ghp_supersecrettoken123";
 const SHA = "a".repeat(40);
+/** The disabled attribute, not the hx-disabled-elt one. */
+const DISABLED = /\sdisabled(=|\s|>)/;
 /** Headers of a same-origin htmx form post. */
 const POST = { ...LOCAL, origin: "http://127.0.0.1:4800", "content-type": "application/x-www-form-urlencoded" };
 
@@ -185,10 +188,10 @@ describe("repos page", () => {
     });
     const html = await (await pulls()).text();
     const mergeButton = (n: number) => html.match(new RegExp(`<button[^>]*hx-post="/repos/RPAzevedo/Ontos/pulls/${n}/merge"[^>]*>`))?.[0] ?? "";
-    expect(mergeButton(1)).toContain("disabled");
-    expect(mergeButton(2)).toContain("disabled");
-    expect(mergeButton(3)).not.toContain("disabled");
-    expect(mergeButton(4)).not.toContain("disabled");
+    expect(mergeButton(1)).toMatch(DISABLED);
+    expect(mergeButton(2)).toMatch(DISABLED);
+    expect(mergeButton(3)).not.toMatch(DISABLED);
+    expect(mergeButton(4)).not.toMatch(DISABLED);
     expect(html).toContain("Has conflicts");
     expect(html).toContain("Blocked by branch rules");
   });
@@ -201,8 +204,8 @@ describe("repos page", () => {
     const resolveButton = (n: number) => html.match(new RegExp(`<button[^>]*hx-post="/repos/RPAzevedo/Ontos/pulls/${n}/resolve"[^>]*>`))?.[0];
     expect(resolveButton(2)).toContain(`hx-target="#${pullMessageId("RPAzevedo/Ontos", 2)}"`);
     expect(resolveButton(2)).toContain("force-pushes the rewritten branch");
-    expect(resolveButton(2)).not.toContain("disabled");
-    expect(resolveButton(5)).toContain("disabled");
+    expect(resolveButton(2)).not.toMatch(DISABLED);
+    expect(resolveButton(5)).toMatch(DISABLED);
     expect(resolveButton(5)).toContain("PRs from forks aren&#39;t supported");
     expect(resolveButton(4)).toBeUndefined();
   });
@@ -436,5 +439,78 @@ describe("PR tabs and folded resolve runs", () => {
     const html = await (await app.request("/repos/RPAzevedo/Ontos/pulls?state=closed", { headers: LOCAL })).text();
     expect(html).toContain("Resolve runs (1)");
     expect(html).toContain("Pushed ccccccc");
+  });
+});
+
+describe("Repos page guidance", () => {
+  it("explains how to add a repo when none are watched", async () => {
+    const home = newHome();
+    const app = createApp({ config: loadConfig(home, {}), home, secrets: {} });
+    const html = await (await app.request("/repos", { headers: LOCAL })).text();
+    expect(html).toContain("No repos watched yet");
+    expect(html).toContain(`${home}/config/pr-review.yaml`);
+    expect(html).toContain("- repo: owner/name");
+    expect(html).toContain("studio doctor");
+    expect(html).toContain("Restart <code>studio serve</code>");
+  });
+
+  it("explains disabled or risky merges, and warns before merging with failing CI", async () => {
+    const { pulls } = setup({
+      respond: () => repoResponse([pull(1, { isDraft: true }), pull(2, { ...rollup("FAILURE") }), pull(3, { ...rollup("PENDING") }), pull(4)]),
+    });
+    const html = await (await pulls()).text();
+    const mergeButton = (n: number) => html.match(new RegExp(`<button[^>]*hx-post="/repos/RPAzevedo/Ontos/pulls/${n}/merge"[^>]*>`))?.[0] ?? "";
+    expect(html).toContain("Draft: mark it ready for review on GitHub to merge");
+    expect(html).toContain("CI failing");
+    expect(mergeButton(2)).toContain("CI is failing on this PR. Merge #2");
+    expect(mergeButton(3)).toContain("CI is still running on this PR");
+    expect(mergeButton(4)).toContain('hx-confirm="Merge #4');
+    expect(mergeButton(4)).toContain('hx-disabled-elt="this"');
+  });
+
+  it("says why Merge is disabled when the repo allows no merge method", async () => {
+    const { pulls } = setup({ respond: () => repoResponse([pull(1)], { mergeCommitAllowed: false, squashMergeAllowed: false, rebaseMergeAllowed: false }) });
+    const html = await (await pulls()).text();
+    expect(html).toContain("The repo&#39;s settings allow no merge method");
+  });
+
+  it("offers a Refresh that reloads the current tab", async () => {
+    const { pulls, app } = setup();
+    expect(await (await pulls()).text()).toMatch(/hx-get="\/repos\/RPAzevedo\/Ontos\/pulls"[^>]*>\s*Refresh/);
+    const closed = await (await app.request("/repos/RPAzevedo/Ontos/pulls?state=closed", { headers: LOCAL })).text();
+    expect(closed).toMatch(/hx-get="\/repos\/RPAzevedo\/Ontos\/pulls\?state=closed"[^>]*>\s*Refresh/);
+  });
+
+  it("keeps showing a running resolve after the page reloads", async () => {
+    const summary = { number: 2, title: "t", url: "u", author: "a", draft: false, base: "main", labels: [], updatedAt: "2026-12-18T10:00:00Z", headSha: SHA, ci: "success" as const, mergeable: "conflicting" as const, mergeState: "DIRTY", crossRepo: false };
+    const run = { id: "RPAzevedo__Ontos/pr-2/2026-12-20T10-00-00-000Z", status: "running" as const, step: "Claude is resolving the conflicts", recordPath: "/x.md", repo: "RPAzevedo/Ontos", number: 2, headSha: SHA, costEstimated: false, started: "2026-12-20T10:00:00.000Z", log: [], sections: [] };
+    const render = async (status: "running" | "failed") =>
+      String(await PullsFragment({ repo: "RPAzevedo/Ontos", result: { kind: "ok", truncated: false, pulls: [summary], mergeMethods: ["squash"], defaultMergeMethod: "squash" }, runs: new Map([[2, [{ ...run, status }]]]) }).toString());
+    const live = await render("running");
+    expect(live).toContain('hx-get="/repos/RPAzevedo/Ontos/pulls/2/resolve"');
+    expect(live).toContain('hx-trigger="every 3s"');
+    expect(live).toContain("Claude is resolving the conflicts…");
+    const done = await render("failed");
+    expect(done).not.toContain('hx-trigger="every 3s"');
+    expect(done).toContain("Has conflicts");
+  });
+});
+
+describe("relative times", () => {
+  const now = Date.parse("2026-12-20T12:00:00Z");
+  it("reads like a person would say it", () => {
+    expect(relativeTime("2026-12-20T11:59:30Z", now)).toBe("just now");
+    expect(relativeTime("2026-12-20T11:55:00Z", now)).toBe("5 min ago");
+    expect(relativeTime("2026-12-20T09:00:00Z", now)).toBe("3 h ago");
+    expect(relativeTime("2026-12-19T11:00:00Z", now)).toBe("yesterday");
+    expect(relativeTime("2026-12-15T12:00:00Z", now)).toBe("5 days ago");
+    expect(relativeTime("2026-10-01T12:00:00Z", now)).toMatch(/^2026-(09-30|10-01)$/);
+    expect(relativeTime("not a date", now)).toBe("not a date");
+  });
+
+  it("treats a timestamp slightly ahead of the local clock as just now", () => {
+    expect(relativeTime("2026-12-20T12:00:30Z", now)).toBe("just now");
+    expect(relativeTime("2026-12-20T12:04:59Z", now)).toBe("just now");
+    expect(relativeTime("2026-12-20T13:00:00Z", now)).toMatch(/^2026-12-2\d \d\d:\d\d$/);
   });
 });

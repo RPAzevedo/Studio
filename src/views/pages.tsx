@@ -6,6 +6,7 @@ import type { ClosedPulls, OpenPulls, RepoOverview } from "../services/repos.ts"
 import { Layout } from "./layout.tsx";
 import { PullRunsRow, runHref } from "./runs.tsx";
 import { skillHref } from "./tasks.tsx";
+import { When } from "./time.tsx";
 
 /** Board columns, in lifecycle order. They match review_status values on PR records. */
 export const BOARD_COLUMNS = [
@@ -24,7 +25,8 @@ export function BoardPage(props: { config: Config }) {
       <hgroup>
         <h1>PR board</h1>
         <p>
-          Watching {repos.length} {repos.length === 1 ? "repo" : "repos"}. PR sync arrives in phase 3 of the roadmap.
+          Watching {repos.length} {repos.length === 1 ? "repo" : "repos"}. PR sync arrives in phase 3 of the roadmap; until then, manage PRs on the{" "}
+          <a href="/repos">Repos</a> page.
         </p>
       </hgroup>
       <section class="board">
@@ -43,14 +45,14 @@ export function BoardPage(props: { config: Config }) {
 
 export function ReposPage(props: { repos: RepoOverview[]; home: string }) {
   return (
-    <Layout title="Repos">
+    <Layout title="Repos" active="/repos">
       <hgroup>
         <h1>Watched repos</h1>
         <p>
           From <code>{props.home}/config/pr-review.yaml</code>. PRs are fetched live from GitHub; each one lists its Resolve with Claude runs.
         </p>
       </hgroup>
-      {props.repos.length === 0 && <p class="muted">No repos listed yet.</p>}
+      {props.repos.length === 0 && <GettingStarted home={props.home} />}
       {props.repos.map((r) => (
         <article class="repo" data-repo={r.repo}>
           <header>
@@ -75,7 +77,36 @@ export function ReposPage(props: { repos: RepoOverview[]; home: string }) {
           </div>
         </article>
       ))}
+      <p>
+        <small class="muted">
+          Studio reads its config when <code>studio serve</code> starts, so restart it after editing <code>config/</code> or <code>.env</code>. Something not working? Run{" "}
+          <code>studio doctor</code>.
+        </small>
+      </p>
     </Layout>
+  );
+}
+
+/** What to do when no repos are watched yet: the template's state on a fresh data home. */
+function GettingStarted(props: { home: string }) {
+  return (
+    <article class="getting-started">
+      <header>
+        <strong>No repos watched yet</strong>
+      </header>
+      <ol>
+        <li>
+          List them under <code>repos:</code> in <code>{props.home}/config/pr-review.yaml</code>:
+          <pre>{"repos:\n  - repo: owner/name"}</pre>
+        </li>
+        <li>
+          Check GitHub access and the rest of the setup: <code>studio doctor</code>
+        </li>
+        <li>
+          Restart <code>studio serve</code> and reload this page.
+        </li>
+      </ol>
+    </article>
   );
 }
 
@@ -89,12 +120,24 @@ const CI_BADGE: Record<CiState, { label: string; title: string }> = {
 
 const MERGE_LABEL: Record<MergeMethod, string> = { merge: "Merge commit", squash: "Squash", rebase: "Rebase" };
 
-/** Why GitHub may refuse a merge, from mergeable and mergeStateStatus. */
-function mergeHint(p: PullSummary): string | undefined {
+/** Why Merge is disabled, or why GitHub may refuse it or the user may want to wait. The most important reason only. */
+function mergeHint(p: PullSummary, mergeMethods: MergeMethod[]): string | undefined {
+  if (p.draft) return "Draft: mark it ready for review on GitHub to merge";
   if (p.mergeable === "conflicting") return "Has conflicts";
-  if (p.mergeState === "BEHIND") return "Behind base";
+  if (mergeMethods.length === 0) return "The repo's settings allow no merge method";
   if (p.mergeState === "BLOCKED") return "Blocked by branch rules";
+  if (p.mergeState === "BEHIND") return "Behind base";
+  if (p.ci === "failure") return "CI failing";
+  if (p.ci === "pending") return "CI still running";
   return undefined;
+}
+
+/** The merge confirmation, louder when CI hasn't passed. */
+function mergeConfirm(p: PullSummary): string {
+  const what = `#${p.number} "${p.title}" into ${p.base}`;
+  if (p.ci === "failure") return `CI is failing on this PR. Merge ${what} anyway?`;
+  if (p.ci === "pending") return `CI is still running on this PR. Merge ${what} anyway?`;
+  return `Merge ${what}?`;
 }
 
 /**
@@ -108,10 +151,10 @@ export const pullMessageId = (repo: string, number: number) =>
 
 const COLUMN_COUNT = 7;
 
-function PullRow(props: { repo: string; pull: PullSummary; mergeMethods: MergeMethod[]; defaultMergeMethod: MergeMethod }) {
+function PullRow(props: { repo: string; pull: PullSummary; mergeMethods: MergeMethod[]; defaultMergeMethod: MergeMethod; running?: ResolveRun }) {
   const { repo, pull: p, mergeMethods } = props;
   const base = `/repos/${repo}/pulls/${p.number}`;
-  const hint = mergeHint(p);
+  const hint = mergeHint(p, mergeMethods);
   const ci = CI_BADGE[p.ci];
   const canMerge = !p.draft && p.mergeable !== "conflicting" && mergeMethods.length > 0;
   const messageId = pullMessageId(repo, p.number);
@@ -135,7 +178,7 @@ function PullRow(props: { repo: string; pull: PullSummary; mergeMethods: MergeMe
         </a>
       </td>
       <td>
-        <time datetime={p.updatedAt}>{p.updatedAt.slice(0, 10)}</time>
+        <When iso={p.updatedAt} relative />
       </td>
       <td>
         <form class="pull-actions" hx-target="closest tr" hx-swap="outerHTML">
@@ -150,7 +193,7 @@ function PullRow(props: { repo: string; pull: PullSummary; mergeMethods: MergeMe
             </select>
           )}
           {mergeMethods.length === 1 && <input type="hidden" name="method" value={mergeMethods[0]} />}
-          <button type="button" hx-post={`${base}/merge`} hx-confirm={`Merge #${p.number} "${p.title}" into ${p.base}?`} disabled={!canMerge} title={hint}>
+          <button type="button" hx-post={`${base}/merge`} hx-confirm={mergeConfirm(p)} hx-disabled-elt="this" disabled={!canMerge} title={hint}>
             Merge
           </button>
           {p.mergeable === "conflicting" && (
@@ -161,18 +204,19 @@ function PullRow(props: { repo: string; pull: PullSummary; mergeMethods: MergeMe
               hx-target={`#${messageId}`}
               hx-swap="innerHTML"
               hx-confirm={`Rebase #${p.number} onto ${p.base} and let Claude resolve the conflicts? Studio then force-pushes the rewritten branch.`}
+              hx-disabled-elt="this"
               disabled={p.crossRepo}
               title={p.crossRepo ? "PRs from forks aren't supported" : undefined}
             >
               Resolve with Claude
             </button>
           )}
-          <button type="button" class="secondary outline" hx-post={`${base}/close`} hx-confirm={`Close #${p.number} "${p.title}" without merging?`}>
+          <button type="button" class="secondary outline" hx-post={`${base}/close`} hx-confirm={`Close #${p.number} "${p.title}" without merging?`} hx-disabled-elt="this">
             Close
           </button>
         </form>
         <small class="pull-message" id={messageId}>
-          {hint && <span class="muted">{hint}</span>}
+          {props.running ? <ResolveStatus repo={repo} number={p.number} run={props.running} /> : hint && <span class="muted">{hint}</span>}
         </small>
       </td>
     </tr>
@@ -217,7 +261,11 @@ export function ResolveStatus(props: { repo: string; number: number; run: Resolv
   if (run.status === "pushed") {
     return (
       <span class="resolve-status">
-        <span class="ok">Resolved and pushed {run.newSha?.slice(0, 7)}.</span> Refresh to see the new state. {record}
+        <span class="ok">Resolved and pushed {run.newSha?.slice(0, 7)}.</span>{" "}
+        <a href="#" hx-get={`/repos/${props.repo}/pulls`} hx-target="closest [data-pulls]" hx-swap="innerHTML">
+          Reload PRs
+        </a>{" "}
+        · {record}
       </span>
     );
   }
@@ -231,6 +279,8 @@ export function ResolveStatus(props: { repo: string; number: number; run: Resolv
 
 export type PullState = "open" | "closed";
 
+const pullsHref = (repo: string, state: PullState) => `/repos/${repo}/pulls${state === "closed" ? "?state=closed" : ""}`;
+
 /** The "Open" / "Merged & closed" switch at the top of a repo's PR section. Each tab reloads the section. */
 function PullTabs(props: { repo: string; active: PullState }) {
   const tab = (state: PullState, label: string) => (
@@ -239,17 +289,31 @@ function PullTabs(props: { repo: string; active: PullState }) {
       role="tab"
       aria-selected={props.active === state ? "true" : "false"}
       class={props.active === state ? undefined : "secondary outline"}
-      hx-get={`/repos/${props.repo}/pulls${state === "closed" ? "?state=closed" : ""}`}
+      hx-get={pullsHref(props.repo, state)}
       hx-target="closest [data-pulls]"
       hx-swap="innerHTML"
+      hx-disabled-elt="this"
     >
       {label}
     </button>
   );
   return (
-    <div class="pull-tabs" role="tablist">
-      {tab("open", "Open")}
-      {tab("closed", "Merged & closed")}
+    <div class="pull-tabs">
+      <div role="tablist">
+        {tab("open", "Open")}
+        {tab("closed", "Merged & closed")}
+      </div>
+      <button
+        type="button"
+        class="secondary outline refresh"
+        hx-get={pullsHref(props.repo, props.active)}
+        hx-target="closest [data-pulls]"
+        hx-swap="innerHTML"
+        hx-disabled-elt="this"
+        title="Fetch this repo's PRs from GitHub again"
+      >
+        Refresh
+      </button>
     </div>
   );
 }
@@ -269,33 +333,38 @@ export function PullsFragment(props: { repo: string; result: Exclude<OpenPulls, 
   );
 }
 
+/** A PR's latest run when it is still going, so a reloaded page keeps showing its progress. */
+const runningRun = (runs: RunDetail[] | undefined) => (runs?.[0]?.status === "running" ? runs[0] : undefined);
+
 function OpenPullsTable(props: { repo: string; result: Exclude<OpenPulls, { kind: "not-watched" }>; runs: Map<number, RunDetail[]> }) {
   const { result } = props;
   if (result.kind !== "ok") return <PullsFailure result={result} />;
   if (result.pulls.length === 0) return <p class="muted">No open PRs</p>;
   return (
     <>
-      <table class="pulls">
-        <thead>
-          <tr>
-            <th>#</th>
-            <th>Title</th>
-            <th>Author</th>
-            <th>Base</th>
-            <th>CI</th>
-            <th>Updated</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {result.pulls.map((p) => (
-            <>
-              <PullRow repo={props.repo} pull={p} mergeMethods={result.mergeMethods} defaultMergeMethod={result.defaultMergeMethod} />
-              <PullRunsRow repo={props.repo} number={p.number} runs={props.runs.get(p.number) ?? []} columns={COLUMN_COUNT} />
-            </>
-          ))}
-        </tbody>
-      </table>
+      <div class="table-scroll">
+        <table class="pulls">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Title</th>
+              <th>Author</th>
+              <th>Base</th>
+              <th>CI</th>
+              <th>Updated</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {result.pulls.map((p) => (
+              <>
+                <PullRow repo={props.repo} pull={p} mergeMethods={result.mergeMethods} defaultMergeMethod={result.defaultMergeMethod} running={runningRun(props.runs.get(p.number))} />
+                <PullRunsRow repo={props.repo} number={p.number} runs={props.runs.get(p.number) ?? []} columns={COLUMN_COUNT} />
+              </>
+            ))}
+          </tbody>
+        </table>
+      </div>
       {result.truncated && <p class="muted">Showing the {result.pulls.length} most recently updated.</p>}
     </>
   );
@@ -317,44 +386,46 @@ export function ClosedPullsFragment(props: { repo: string; result: Exclude<Close
   return (
     <>
       <PullTabs repo={props.repo} active="closed" />
-      <table class="pulls closed">
-        <thead>
-          <tr>
-            <th>#</th>
-            <th>Title</th>
-            <th>Author</th>
-            <th>Base</th>
-            <th>State</th>
-            <th>Closed</th>
-          </tr>
-        </thead>
-        <tbody>
-          {result.pulls.map((p) => (
-            <>
-              <tr>
-                <td>{p.number}</td>
-                <td>
-                  <a href={p.url}>{p.title}</a>
-                  {p.labels.map((l) => (
-                    <span class="badge label">{l}</span>
-                  ))}
-                </td>
-                <td>{p.author}</td>
-                <td>
-                  <code>{p.base}</code>
-                </td>
-                <td>
-                  <span class={`badge pull-${p.state}`}>{p.state}</span>
-                </td>
-                <td>
-                  <time datetime={p.closedAt}>{p.closedAt.slice(0, 10)}</time>
-                </td>
-              </tr>
-              <PullRunsRow repo={props.repo} number={p.number} runs={props.runs.get(p.number) ?? []} columns={CLOSED_COLUMN_COUNT} />
-            </>
-          ))}
-        </tbody>
-      </table>
+      <div class="table-scroll">
+        <table class="pulls closed">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Title</th>
+              <th>Author</th>
+              <th>Base</th>
+              <th>State</th>
+              <th>Closed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {result.pulls.map((p) => (
+              <>
+                <tr>
+                  <td>{p.number}</td>
+                  <td>
+                    <a href={p.url}>{p.title}</a>
+                    {p.labels.map((l) => (
+                      <span class="badge label">{l}</span>
+                    ))}
+                  </td>
+                  <td>{p.author}</td>
+                  <td>
+                    <code>{p.base}</code>
+                  </td>
+                  <td>
+                    <span class={`badge pull-${p.state}`}>{p.state}</span>
+                  </td>
+                  <td>
+                    <When iso={p.closedAt} relative />
+                  </td>
+                </tr>
+                <PullRunsRow repo={props.repo} number={p.number} runs={props.runs.get(p.number) ?? []} columns={CLOSED_COLUMN_COUNT} />
+              </>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <p class="muted" title="GitHub can't sort PRs by close time, so these come from the 100 most recently updated merged or closed PRs.">
         The {result.pulls.length} most recently closed, newest first.
       </p>

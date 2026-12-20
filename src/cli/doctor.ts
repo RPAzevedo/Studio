@@ -36,7 +36,7 @@ export async function runDoctor(resolved: ResolvedHome, opts: DoctorOptions = {}
 
   const marker = readMarker(home);
   if (!marker) add("Marker file", "fail", "studio.yaml is missing. Run studio init --force to add it.");
-  else if (marker.schema_version < SCHEMA_VERSION) add("Schema version", "fail", `Data home is v${marker.schema_version}, code expects v${SCHEMA_VERSION}. Run studio migrate.`);
+  else if (marker.schema_version < SCHEMA_VERSION) add("Schema version", "fail", `Data home is v${marker.schema_version}, code expects v${SCHEMA_VERSION}. Studio has no migration for it yet; create a new data home with studio init and move your files over.`);
   else if (marker.schema_version > SCHEMA_VERSION) add("Schema version", "fail", `Data home is v${marker.schema_version}, newer than this code (v${SCHEMA_VERSION}). Update the code.`);
   else add("Schema version", "ok", `v${marker.schema_version}`);
 

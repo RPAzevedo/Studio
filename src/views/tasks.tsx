@@ -110,7 +110,7 @@ function TaskCard(props: { task: TaskInfo }) {
 
 export function TasksPage(props: { tasks: TaskInfo[] }) {
   return (
-    <Layout title="Tasks">
+    <Layout title="Tasks" active="/tasks">
       <hgroup>
         <h1>Tasks</h1>
         <p>What Studio can hand to Claude, with the prompt Claude gets and the skills it uses. Settings come from your data home's config.</p>
@@ -124,7 +124,7 @@ export function TasksPage(props: { tasks: TaskInfo[] }) {
 
 export function SkillsPage(props: { skills: Skill[]; usage: Map<string, string[]>; dir: string }) {
   return (
-    <Layout title="Skills">
+    <Layout title="Skills" active="/skills">
       <hgroup>
         <h1>Skills</h1>
         <p>
